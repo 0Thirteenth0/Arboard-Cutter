@@ -3,6 +3,25 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+MAX_PANELS = 999
+
+
+def check_panel_limit(count: int) -> None:
+    if count > MAX_PANELS:
+        raise ValueError(f"An artwork can have at most {MAX_PANELS} panels.")
+
+
+def panel_width_tokens(text: str) -> list[str]:
+    # Bound token creation even for pasted lists and imported job files.
+    tokens = text.replace(",", " ").split(maxsplit=MAX_PANELS)
+    check_panel_limit(len(tokens))
+    return tokens
+
+
+def format_panel_widths(widths: list[float]) -> str:
+    """The editable widths are also the saved and exported measurements."""
+    return " ".join(str(width).removesuffix(".0") for width in widths)
+
 
 @dataclass(frozen=True)
 class PanelLayout:
@@ -28,8 +47,7 @@ class PanelLayout:
 
 
 def parse_widths_list(s: str) -> list[float]:
-    chunks = [c.strip() for c in s.replace(",", " ").split() if c.strip()]
-    widths = [float(c) for c in chunks]
+    widths = [float(c) for c in panel_width_tokens(s)]
     if any(not math.isfinite(width) for width in widths):
         raise ValueError("Panel widths must contain only finite numbers.")
     return widths
@@ -37,6 +55,7 @@ def parse_widths_list(s: str) -> list[float]:
 
 def split_last_panel_width(widths_mm: list[float] | tuple[float, ...]) -> list[float]:
     """Append one panel by splitting the last panel without changing total width."""
+    check_panel_limit(len(widths_mm) + 1)
     widths = [float(w) for w in widths_mm]
     if not widths:
         raise ValueError("At least one panel width is required.")
@@ -54,6 +73,7 @@ def redistribute_panel_widths(total_width_mm: float, panel_count: int) -> list[f
         raise ValueError("Total artwork width must be a positive finite number.")
     if count < 1:
         raise ValueError("Panel count must be at least 1.")
+    check_panel_limit(count)
     width = total / count
     widths = [width] * count
     # Put any floating-point remainder in the final panel so sum(widths) stays exact.
@@ -63,6 +83,7 @@ def redistribute_panel_widths(total_width_mm: float, panel_count: int) -> list[f
 
 def add_evenly_distributed_panel(widths_mm: list[float] | tuple[float, ...]) -> list[float]:
     """Add one panel and redistribute the complete artwork width evenly."""
+    check_panel_limit(len(widths_mm) + 1)
     widths = [float(width) for width in widths_mm]
     if not widths or any(not math.isfinite(width) or width <= 0 for width in widths):
         raise ValueError("Panel widths must contain one or more positive finite numbers.")
@@ -84,6 +105,7 @@ def resize_adjacent_panel_widths(
     widths[edge_index + 1]. Positive delta increases the left panel and
     decreases the right panel.
     """
+    check_panel_limit(len(widths_mm))
     widths = [float(w) for w in widths_mm]
     if len(widths) < 2:
         raise ValueError("At least two panel widths are required.")
@@ -126,6 +148,7 @@ def compute_panel_layout(
     - left mode: each panel after the first extends left by the full overlap
     - total width is content width plus outside bleed, not repeated per panel
     """
+    check_panel_limit(len(widths_mm))
     bleed_value = float(bleed_mm)
     overlap_value = float(overlap_mm)
     if not math.isfinite(bleed_value) or not math.isfinite(overlap_value):
@@ -180,6 +203,21 @@ def compute_panel_layout(
         cursor = content_right
 
     return layout, layout[-1].outer_right, overlap_eff
+
+
+def artwork_scale(
+    widths_mm: list[float], height_mm: float, bleed_mm: float, source_width_mm: float, source_height_mm: float
+) -> tuple[float, float, bool]:
+    """Scale the source to the full target, including outside bleed but not repeated seams."""
+    if source_width_mm <= 0 or source_height_mm <= 0:
+        raise ValueError("Source dimensions must be positive.")
+    sx = (sum(widths_mm) + 2 * bleed_mm) / source_width_mm
+    sy = (height_mm + 2 * bleed_mm) / source_height_mm
+    if not all(math.isfinite(scale) and scale > 0 for scale in (sx, sy)):
+        raise ValueError("The target scale is too small or too large to represent.")
+    # Warn on every visible difference. Retain the relative check for large
+    # distortions at tiny scales where both percentages round to the same text.
+    return sx, sy, f"{sx:.1%}" != f"{sy:.1%}" or abs(sx / sy - 1.0) > 0.01
 
 
 def compute_preview_page_height(

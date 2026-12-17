@@ -3,7 +3,6 @@
 import sys
 from pathlib import Path
 
-
 python_root = Path(sys.base_prefix)
 dll_root = python_root / "DLLs"
 tcl_root = python_root / "tcl"

@@ -1,39 +1,27 @@
 # Windows release packaging
 
-The current release is an unsigned Windows x64 AGPLv3 release. GitHub Releases
-hosts end-user downloads; GitHub Packages is not used for this desktop app.
+An unsigned x64 distribution contains exactly five files. Keep the standalone program, setup, notices, source and checksums together when publishing a release.
 
-## Release files
+- `ArtboardCutter-<version>-Setup.exe` installs the program, notices and job-file association.
+- `ArtboardCutter.exe` is the portable executable.
+- `ArtboardCutter-<version>-Licenses.zip` contains the project license, notices and runtime license texts.
+- `ArtboardCutter-<version>-Source.zip` contains an application ZIP, PyMuPDF and MuPDF source archives, and build directions.
+- `SHA256SUMS.txt` lists the SHA-256 hashes of those four files.
 
-- `ArtboardCutter-<version>-Setup.exe`: Inno installer with file association and notices.
-- `ArtboardCutter.exe`: standalone executable with embedded runtime and notices.
-- `ArtboardCutter-<version>-Licenses.zip`: `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`,
-  and `licenses/` for reading notices without installing the app.
-- `ArtboardCutter-<version>-Source.zip`: exact tagged application source ZIP, the official
-  PyMuPDF 1.28.2 and MuPDF 1.28.2 source distributions, and rebuild directions.
-- `SHA256SUMS.txt`: SHA-256 of each of the four files above.
+## Build and verify a candidate
 
-The source/notices downloads are not needed to run the installer, but must remain
-available with the binaries. No customer artwork, local job files, runtime logs,
-credentials, or development environment files are added to release assets.
-Repository documentation already tracked by Git remains in the application source.
+1. Choose a new version in `src/artboard_cutter_core/version.py`. Update release notes and run `python tools/generate_version_metadata.py`. Check the application inputs, including new modules, tests and published screenshots. Local logs, job files, artwork, build output and private development notes stay outside the application ZIP.
+2. Run `python tools/package_release.py ..\candidate.zip` in the prepared checkout. Choose a new filename each time. Extract the snapshot into an empty directory and run the remaining steps from that copy. The snapshot has no Git dependency.
+3. Install the pinned dependencies as described in the README. Run `python -m unittest discover -s tests -v`, `python -m pip check` and the compile checks. Test with Poppler available for independent rendering.
+4. Add Inno Setup 6 to PATH. Run `tools/build_release.ps1 -CertificateThumbprint ''`. Verify the matching executable and installer versions, runtime notices, and the packaged self-test exit code. Check the installer on a disposable Windows runner, including job association, reinstall and removal. Never replace a working installation just to test a build.
+5. Place the two upstream archives listed below in a separate folder. Run `python tools/package_release.py ..\candidate.zip --assemble ..\distribution --upstream ..\source-downloads`. The tool compares the build inputs to the snapshot, verifies upstream SHA-256 values, checks ZIP integrity and writes a new folder. It refuses to replace an earlier distribution.
+6. Check each file against the manifest, including after transfer. Store test results and proof files separately. Confirm the final release commit and tag reproduce the snapshot inputs. Obtain publishing approval before uploading any files. Pin a draft release to that commit, verify the assets and then publish. Keep the previous release available for rollback.
 
-## Maintainer procedure
+## Test the Windows installer
 
-1. Confirm the release version, clean Git state, source commit, and permission to publish.
-2. Run the full Windows test suite, compile checks, and `pip check`.
-3. Add Inno Setup's folder to `PATH`; run `tools/build_release.ps1 -CertificateThumbprint ''`.
-4. Run `dist/ArtboardCutter.exe --self-test` and require exit 0. Inspect embedded
-   `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, and `licenses/` in the PyInstaller archive.
-5. Verify executable/installer version resources and unsigned status. Test installation
-   and uninstallation on a disposable Windows machine when available; do not silently
-   replace the developer's installed application as a substitute for that test.
-6. Use `git archive --format=zip HEAD` for application source; include the exact upstream
-   source distribution below. Keep scripts and pinned dependency files in the source ZIP.
-7. Generate SHA-256 checksums after all assets are final. Create a draft GitHub release
-   pinned to the exact commit, upload the explicit asset list, and verify names/hashes.
-8. Publish the draft as latest only after verification. Re-download and hash-check assets.
-   Never replace an already-published release silently; use a new version for later changes.
+Run `tools/test_installer.ps1 -PackageDirectory <folder>` on a fresh GitHub-hosted Windows x64 runner. The script refuses to run on an ordinary developer workstation. Supply the portable executable, installer and license ZIP from the same candidate. The Windows workflow also runs the script on each CI build.
+
+The test downloads the official 1.2.4 installer and notices and checks their pinned hashes before use. It exercises a clean install and removal, then installs 1.2.4 with a custom path and the desktop shortcut disabled, upgrades without repeating those choices, reinstalls and removes the application. It checks the installed bytes, shortcuts, job association, notices, self-tests and survival of settings and a saved job file. Release verification should use the final distribution binaries and record their hashes alongside the test result. Update the baseline version and hashes when the previous public release changes.
 
 ## Source provenance
 

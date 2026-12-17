@@ -1,83 +1,175 @@
 from __future__ import annotations
 
 import math
+import tempfile
 import zlib
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 import tifffile
 
 from .errors import ExportCancelled
 from .layout import compute_panel_layout
-from .output_io import StagedOutputSet, build_output_paths
-from .units import mm_to_pt
-from .verification import verify_pdf_output
+from .lossless_png import read_lossless_png
+from .output_io import OutputPlan, StagedOutputSet, build_output_paths
+from .pdf_io import tiff_page_dpi
+from .tiff_compression import FlateStream, straight_colors
+from .tiff_strips import iter_tiff_blocks
+from .units import mm_to_pt, pt_to_mm
+from .verification import (
+    EncodedStream,
+    PdfImageSpec,
+    validate_source_profile,
+    verify_pdf_output,
+)
+
+_FLATE_FILTER = " /Filter /FlateDecode"
+_SPOOL_BUDGET = 32 * 1024 * 1024
+_PARALLEL_THRESHOLD = 32 * 1024
 
 
-_ROW_BLOCK_BYTES = 16 * 1024 * 1024
+def _check_orientation(page) -> None:
+    orientation = page.tags.get("Orientation")
+    if orientation is not None and int(orientation.value) != 1:
+        raise ValueError("Lossless PDF requires top-left TIFF orientation. Normalize the source or use Raster.")
+
+
+def _photometric_name(page) -> str:
+    name = getattr(page.photometric, "name", None)
+    if not name:
+        raise ValueError(f"Unsupported TIFF photometric code {page.photometric}. Convert to grayscale, RGB or CMYK.")
+    return name
+
+
+def inspect_lossless_tiff(source_path: Path, page_index: int = 0) -> tuple[int, PdfImageSpec | None]:
+    """Inspect the selected page without decoding pixels or loading its ICC profile."""
+    with tifffile.TiffFile(str(source_path)) as tiff:
+        if page_index < 0 or page_index >= len(tiff.pages):
+            raise ValueError(f"Source page index {page_index} is outside the TIFF's {len(tiff.pages)} page(s).")
+        page = tiff.pages[page_index]
+        _check_orientation(page)
+        bits = page.bitspersample
+        if isinstance(bits, tuple):
+            bits = max(bits)
+        # Going through a premultiplied pixmap discards hidden straight colors
+        # and can apply associated alpha twice. Keep both tags in native depth.
+        # An extra channel must go through layout validation even when its
+        # interpretation is unknown. Generic conversion may silently drop it.
+        photometric = _photometric_name(page)
+        standard_8bit = bits == 8 and photometric in {
+            "RGB", "SEPARATED", "MINISBLACK", "MINISWHITE"
+        }
+        native = bits > 8 or standard_8bit or bool(page.extrasamples)
+        return int(bits), _page_layout(page) if native else None
+
+
+def validate_lossless_tiff_depth(source_path: Path, page_index: int = 0) -> int:
+    """Return the selected page's depth, checking high-depth pages before export."""
+    depth, _ = inspect_lossless_tiff(source_path, page_index)
+    return depth
+
+
+def _pixel_edge(position: float) -> float:
+    # A mathematically integral seam can land just above or below a pixel
+    # boundary after conversion to points. Keep genuinely fractional crops.
+    nearest = round(position)
+    return nearest if math.isclose(position, nearest, rel_tol=0, abs_tol=1e-8) else position
 
 
 class _PdfImageWriter:
-    """Write one lossless, single-image PDF without holding its pixels in memory."""
+    """Stream one TIFF panel, retaining an original when the display image differs."""
 
     def __init__(
         self,
-        path: Path,
+        file: BinaryIO,
         *,
-        pixel_width: int,
-        pixel_height: int,
+        spool: Callable[[], BinaryIO],
+        cache_bytes: int,
+        image: PdfImageSpec,
+        compressed_icc: bytes | None,
         pixel_x0: int,
-        pixel_x1: int,
-        components: int,
         page_width_pt: float,
         page_height_pt: float,
         image_x_pt: float,
         image_width_pt: float,
-        decode: str | None,
-        icc_profile: bytes | None,
+        margin_pt: float = 0.0,
     ):
-        self._file = Path(path).open("wb")
+        self._file = file
         self._offsets: dict[int, int] = {}
-        self._compressor = zlib.compressobj(level=1)
-        self._stream_length = 0
-        self._components = components
+        self.image = image
+        self._compressed_icc = compressed_icc
         self.pixel_x0 = pixel_x0
-        self.pixel_x1 = pixel_x1
-        self._icc_profile = icc_profile
-        self._expected_bytes = pixel_width * pixel_height * components
-        self._input_bytes = 0
+        self.pixel_x1 = pixel_x0 + image.width
 
-        user_unit = max(1, math.ceil(max(page_width_pt, page_height_pt) / 14_400.0))
-        page_width = page_width_pt / user_unit
-        page_height = page_height_pt / user_unit
-        image_x = image_x_pt / user_unit
-        image_width = image_width_pt / user_unit
+        def stream(target: BinaryIO, components: int, begin=None) -> FlateStream:
+            return FlateStream(
+                target, image.width, image.height, components, image.bits,
+                compare=image.needs_straight_copy, cache_bytes=cache_bytes, begin=begin,
+            )
 
-        self._file.write(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+        self._mask_id = 8 if image.icc_profile else 7
+        self._mask = stream(spool(), 1) if image.alpha else None
+        self._original_id = self._mask_id + 1
+        self._original = stream(spool(), image.components) if image.needs_straight_copy else None
+
+        # Use physical points for both boxes and placement. Readers which
+        # ignore /UserUnit would otherwise shrink the entire panel. Use PDF
+        # 2.0 for oversized boxes and retain 1.7 for conventional sheet sizes.
+        oversized = round(max(page_width_pt, page_height_pt), 8) > 14_400
+        self._file.write(b"%PDF-2.0\n" if oversized else b"%PDF-1.7\n")
+        self._file.write(b"%\xe2\xe3\xcf\xd3\n")
         self._write_object(1, b"<< /Type /Catalog /Pages 2 0 R >>")
         self._write_object(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-        box = f"[0 0 {page_width:.8f} {page_height:.8f}]"
+        box = f"[0 0 {page_width_pt:.8f} {page_height_pt:.8f}]"
         self._write_object(
             3,
             (
                 "<< /Type /Page /Parent 2 0 R "
                 f"/MediaBox {box} /CropBox {box} /BleedBox {box} /TrimBox {box} /ArtBox {box} "
-                f"/UserUnit {user_unit} /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
+                "/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
             ).encode("ascii"),
         )
-        color_space = "[/ICCBased 7 0 R]" if icc_profile else {1: "/DeviceGray", 3: "/DeviceRGB", 4: "/DeviceCMYK"}[components]
-        decode_entry = f" /Decode {decode}" if decode else ""
-        self._offsets[4] = self._file.tell()
+        # Poppler can misread /Matte masks and apply CMYK color transforms
+        # before unpremultiplying. Paint straight colors, keeping the exact
+        # image in /Alternates for extraction, never selected for printing.
+        entries = f" /SMask {self._mask_id} 0 R" if self._mask else ""
+        if self._original:
+            entries += f" /Alternates [<< /Image {self._original_id} 0 R /DefaultForPrinting false >>]"
+        # Stream the display image directly into the staged PDF. If plain
+        # Flate wins the comparison, restart only this unfinished object.
+        self._color = stream(file, image.components, lambda params: self._begin_image(4, "6 0 R", entries + params))
+        # Keep the original boundary pixel even at a fractional seam, but
+        # clip its unused part so it cannot spill into a fitted white margin.
+        clip = ""
+        if margin_pt > 1e-8:
+            clip = f"{margin_pt:.8f} 0 {page_width_pt - 2 * margin_pt:.8f} {page_height_pt:.8f} re W n\n"
+        self._content = (
+            f"q\n{clip}{image_width_pt:.8f} 0 0 {page_height_pt:.8f} {image_x_pt:.8f} 0 cm\n/Im0 Do\nQ\n"
+        ).encode("ascii")
+        self.image = replace(image, placement=self._content)
+
+    def _begin_image(self, number: int, length: int | str, entries: str, *, mask: bool = False) -> None:
+        image = self.image
+        if mask:
+            color_space = "/DeviceGray"
+        else:
+            color_space = "[/ICCBased 7 0 R]" if image.icc_profile else image.device_space
+            if image.inverted:
+                entries += " /Decode [1 0]"
+        self._offsets[number] = self._file.tell()
         self._file.write(
             (
-                "4 0 obj\n<< /Type /XObject /Subtype /Image "
-                f"/Width {pixel_width} /Height {pixel_height} /ColorSpace {color_space} "
-                f"/BitsPerComponent 8 /Filter /FlateDecode /Length 6 0 R{decode_entry} >>\nstream\n"
+                f"{number} 0 obj\n<< /Type /XObject /Subtype /Image "
+                f"/Width {image.width} /Height {image.height} /ColorSpace {color_space} "
+                f"/BitsPerComponent {image.bits} /Filter /FlateDecode /Length {length}"
+                f"{entries} >>\nstream\n"
             ).encode("ascii")
         )
-        self._content = (
-            f"q\n{image_width:.8f} 0 0 {page_height:.8f} {image_x:.8f} 0 cm\n/Im0 Do\nQ\n"
-        ).encode("ascii")
 
     def _write_object(self, number: int, body: bytes) -> None:
         self._offsets[number] = self._file.tell()
@@ -85,32 +177,94 @@ class _PdfImageWriter:
         self._file.write(body)
         self._file.write(b"\nendobj\n")
 
-    def write(self, pixels: bytes) -> None:
-        self._input_bytes += len(pixels)
-        encoded = self._compressor.compress(pixels)
-        self._file.write(encoded)
-        self._stream_length += len(encoded)
+    def write(self, rows: np.ndarray, pool: ThreadPoolExecutor | None, replay: bool) -> None:
+        panel = rows[:, self.pixel_x0 : self.pixel_x1, :]
+        if not self._mask:
+            self._color.write(panel)
+            return
+        alpha, colors = panel[:, :, -1], panel[:, :, :-1]
+        if not self._original:
+            self._mask.write(alpha)
+            self._color.write(colors)
+            return
 
-    def finish(self) -> None:
-        if self._input_bytes != self._expected_bytes:
-            raise RuntimeError(
-                f"Lossless PDF received {self._input_bytes} image bytes; expected {self._expected_bytes}."
-            )
-        encoded = self._compressor.flush()
-        self._file.write(encoded)
-        self._stream_length += len(encoded)
+        # The streams have independent zlib state. Each worker owns one
+        # stream for this block and joins before the next block is accepted.
+        pending = []
+        for stream, samples in ((self._original, colors), (self._mask, alpha)):
+            if replay and not stream.needs_replay:
+                continue
+            if pool is None or panel.nbytes < _PARALLEL_THRESHOLD:
+                stream.write(samples)
+            else:
+                pending.append(pool.submit(stream.write, samples))
+        if not replay or self._color.needs_replay:
+            self._color.write(straight_colors(colors, alpha))
+        for task in pending:
+            task.result()
+
+    def finish_streams(self, replay: bool) -> bool:
+        """Return whether a large plain encoding needs a second TIFF pass."""
+        repeat = False
+        for stream in (self._color, self._original, self._mask):
+            if stream and (not replay or stream.needs_replay):
+                stream.finish()
+                repeat |= stream.needs_replay
+        return repeat
+
+    def _copy_stream(self, xref: int, stream: FlateStream, check_cancelled) -> None:
+        self._streams.append(EncodedStream(xref, self._file.tell(), stream.length, stream.checksum))
+        stream.copy_to(self._file, check_cancelled)
+
+    def _write_transparency(self, check_cancelled) -> None:
+        mask = self._mask
+        if mask is None:
+            return
+        mask_length = mask.length
+        matte = f" /Matte {self.image.matte}" if self.image.matte else ""
+        self._begin_image(self._mask_id, mask_length, mask.params + ("" if self._original else matte), mask=True)
+        self._copy_stream(self._mask_id, mask, check_cancelled)
+        self._file.write(b"\nendstream\nendobj\n")
+        if self._original:
+            original_length = self._original.length
+            original_mask = self._original_id + 1
+            self._begin_image(self._original_id, original_length, f" /SMask {original_mask} 0 R{self._original.params}")
+            self._copy_stream(self._original_id, self._original, check_cancelled)
+            self._original.file.close()
+            self._file.write(b"\nendstream\nendobj\n")
+            # The same compressed alpha bytes serve both images. Only the
+            # original mask carries /Matte, which describes premultiplication.
+            self._begin_image(original_mask, mask_length, mask.params + matte, mask=True)
+            self._copy_stream(original_mask, mask, check_cancelled)
+            self._file.write(b"\nendstream\nendobj\n")
+        mask.file.close()
+
+    def finish(self, check_cancelled) -> None:
+        # A missing DecodeParms dictionary looks exactly like a legitimate
+        # plain encoding. Verify against the independent per-stream choices.
+        self.image = replace(
+            self.image,
+            predicted=bool(self._color.params),
+            mask_predicted=bool(self._mask and self._mask.params),
+            original_predicted=bool(self._original and self._original.params),
+        )
+        length = self._color.length
+        self._streams = [EncodedStream(4, self._file.tell() - length, length, self._color.checksum)]
         self._file.write(b"\nendstream\nendobj\n")
         self._write_object(5, f"<< /Length {len(self._content)} >>\nstream\n".encode("ascii") + self._content + b"endstream")
-        self._write_object(6, str(self._stream_length).encode("ascii"))
-        if self._icc_profile:
+        self._write_object(6, str(length).encode("ascii"))
+        if self.image.icc_profile:
+            profile = self._compressed_icc or self.image.icc_profile
+            icc_filter = _FLATE_FILTER if self._compressed_icc else ""
             self._offsets[7] = self._file.tell()
             self._file.write(
-                f"7 0 obj\n<< /N {self._components} /Alternate ".encode("ascii")
-                + {1: b"/DeviceGray", 3: b"/DeviceRGB", 4: b"/DeviceCMYK"}[self._components]
-                + f" /Length {len(self._icc_profile)} >>\nstream\n".encode("ascii")
+                f"7 0 obj\n<< /N {self.image.components} /Alternate {self.image.device_space}"
+                f"{icc_filter} /Length {len(profile)} >>\nstream\n".encode("ascii")
             )
-            self._file.write(self._icc_profile)
+            self._file.write(profile)
             self._file.write(b"\nendstream\nendobj\n")
+        self._write_transparency(check_cancelled)
+        self.image = replace(self.image, streams=tuple(self._streams))
 
         xref = self._file.tell()
         max_object = max(self._offsets)
@@ -123,72 +277,63 @@ class _PdfImageWriter:
         )
         self._file.close()
 
-    def close(self) -> None:
-        if not self._file.closed:
-            self._file.close()
 
+def _page_layout(page) -> PdfImageSpec:
+    bits = page.bitspersample
+    if bits not in (8, 16) or page.dtype != np.dtype(f"uint{bits}"):
+        raise ValueError(
+            f"Lossless PDF cannot preserve {bits}-bit TIFF samples of type {page.dtype}. "
+            "Use unsigned 8-bit or 16-bit TIFF samples."
+        )
+    if page.imagedepth != 1 or page.tiledepth != 1 or page.planarconfig not in (1, 2):
+        raise ValueError("Lossless PDF requires a two-dimensional TIFF image.")
+    _check_orientation(page)
 
-def _page_layout(page) -> tuple[int, int, int, str | None, bytes | None]:
-    if page.is_tiled or int(page.planarconfig or 1) != 1:
-        raise RuntimeError("Lossless Raster PDF requires a strip-based, contiguous TIFF.")
-    if page.dtype != np.uint8:
-        raise RuntimeError("Lossless Raster PDF currently supports 8-bit TIFF artwork.")
-    orientation = page.tags.get("Orientation")
-    if orientation is not None and int(orientation.value) != 1:
-        raise RuntimeError("Lossless Raster PDF requires top-left TIFF orientation.")
-
-    height, width = map(int, page.shape[:2])
+    width, height = int(page.imagewidth), int(page.imagelength)
     samples = int(page.samplesperpixel or 1)
-    photometric = page.photometric.name
-    if photometric == "SEPARATED" and samples == 4:
-        components, decode = 4, None
-    elif photometric == "RGB" and samples == 3:
-        components, decode = 3, None
-    elif photometric in {"MINISBLACK", "MINISWHITE"} and samples == 1:
-        components, decode = 1, "[1 0]" if photometric == "MINISWHITE" else None
-    else:
-        raise RuntimeError(f"Unsupported lossless TIFF color layout: {photometric}, {samples} samples.")
-    profile_tag = page.tags.get(34675)
-    icc_profile = bytes(profile_tag.value) if profile_tag is not None else None
-    return width, height, components, decode, icc_profile
+    photometric = _photometric_name(page)
+    if photometric == "SEPARATED":
+        ink_set = page.tags.get("InkSet")
+        if ink_set is not None and int(ink_set.value) != 1:
+            raise ValueError("Lossless PDF requires CMYK inks for separated TIFFs.")
+    components = {"SEPARATED": 4, "RGB": 3, "MINISBLACK": 1, "MINISWHITE": 1}.get(photometric)
+    extras = tuple(int(value) for value in page.extrasamples)
+    if not components or samples != components + len(extras) or extras not in ((), (1,), (2,)):
+        raise ValueError(
+            f"Unsupported lossless TIFF color layout: {photometric}, {samples} samples. "
+            "Use grayscale, RGB or CMYK with at most one tagged alpha channel. "
+            "Remove other extra channels."
+        )
+    alpha = None
+    if extras:
+        alpha = "associated" if extras == (1,) else "straight"
+    profile = page.tags.get(34675)
+    return PdfImageSpec(
+        width, height, components, int(bits), None, alpha, photometric == "MINISWHITE",
+        icc_size_bytes=profile.count if profile is not None else 0,
+    )
 
 
-def _iter_rows(tiff, page, *, width: int, height: int, components: int):
-    rows_per_strip = int(page.rowsperstrip or height)
-    row_bytes = width * components
-    block_rows = max(1, _ROW_BLOCK_BYTES // row_bytes)
-    file_handle = tiff.filehandle
-    compression = int(page.compression)
-
-    for strip_index, (offset, byte_count) in enumerate(zip(page.dataoffsets, page.databytecounts, strict=True)):
-        first_row = strip_index * rows_per_strip
-        rows = min(rows_per_strip, height - first_row)
-        if rows <= 0:
-            break
-        if compression == 1:
-            for relative_row in range(0, rows, block_rows):
-                count = min(block_rows, rows - relative_row)
-                file_handle.seek(offset + relative_row * row_bytes)
-                data = file_handle.read(count * row_bytes)
-                if len(data) != count * row_bytes:
-                    raise RuntimeError("TIFF pixel data ended unexpectedly.")
-                yield np.frombuffer(data, dtype=np.uint8).reshape(count, width, components)
-            continue
-
-        # Compressed strips must be decoded as a unit. Normal TIFFs use small
-        # strips; oversized single-strip compressed TIFFs should be flattened
-        # to uncompressed or multi-strip TIFF before this lossless path.
-        if rows * row_bytes > 512 * 1024 * 1024:
-            raise RuntimeError("Compressed TIFF strip is too large for lossless export; save it as uncompressed TIFF first.")
-        file_handle.seek(offset)
-        encoded = file_handle.read(byte_count)
-        decoded, _position, _shape = page.decode(encoded, strip_index)
-        pixels = np.asarray(decoded[0], dtype=np.uint8).reshape(rows, width, components)
-        for relative_row in range(0, rows, block_rows):
-            yield pixels[relative_row : relative_row + block_rows]
+@contextmanager
+def _native_image(source_path: Path, page_index: int):
+    if source_path.suffix.lower() == ".png":
+        yield read_lossless_png(source_path, page_index)
+        return
+    with tifffile.TiffFile(str(source_path)) as tiff:
+        page = tiff.pages[page_index]
+        layout = _page_layout(page)
+        profile_tag = page.tags.get(34675)
+        if profile_tag is not None:
+            profile = bytes(profile_tag.value)
+            validate_source_profile(profile, layout.components)
+            layout = replace(layout, icc_profile=profile)
+        aspect = (layout.width / tiff_page_dpi(page, "XResolution")) / (
+            layout.height / tiff_page_dpi(page, "YResolution")
+        )
+        yield layout, aspect, lambda: iter_tiff_blocks(tiff.filehandle, page)
 
 
-def export_lossless_tiff_pdf(
+def export_lossless_image_pdf(
     source_path: Path,
     *,
     page_index: int,
@@ -199,65 +344,134 @@ def export_lossless_tiff_pdf(
     overlap_mode: str,
     base_name: str,
     outdir: Path,
+    fit_mode: str = "stretch",
     overwrite: bool = False,
     cleanup_stale: bool = False,
     cancel_check=None,
     verify_outputs: bool = True,
     log_cb=None,
+    output_plan: OutputPlan | None = None,
 ) -> list[Path]:
-    """Split TIFF pixels into PDF panels without resampling or color conversion."""
+    """Split TIFF or PNG pixels into PDF panels without resampling or color conversion."""
+
+    def check_cancelled():
+        if cancel_check and cancel_check():
+            raise ExportCancelled("Export cancelled.")
+
+    check_cancelled()
+    fit_mode = str(fit_mode or "stretch").strip().lower()
+    if fit_mode not in {"stretch", "width", "height"}:
+        raise ValueError(f"Unsupported PDF Preserve fit mode: {fit_mode}")
     panel_layout, target_width_mm, _ = compute_panel_layout(widths_mm, bleed_mm, overlap_mm, overlap_mode)
     target_width_pt = mm_to_pt(target_width_mm)
     target_height_pt = mm_to_pt(height_mm + 2 * bleed_mm)
     final_paths = build_output_paths(outdir, base_name, len(panel_layout), "pdf", preserve_vectors=True)
 
-    with tifffile.TiffFile(str(source_path)) as tiff:
-        page = tiff.pages[page_index]
-        width, height, components, decode, icc_profile = _page_layout(page)
+    source_type = "PNG" if source_path.suffix.lower() == ".png" else "TIFF"
+    with _native_image(source_path, page_index) as (layout, aspect, blocks):
+        width, bits = layout.width, layout.bits
+        artwork_width_pt = target_width_pt
+        if fit_mode != "stretch":
+            # Fit the physical page, including the pixel aspect ratio, without
+            # resampling the source or altering the requested panel widths.
+            if fit_mode == "width":
+                target_height_pt = target_width_pt / aspect
+            else:
+                artwork_width_pt = target_height_pt * aspect
+        if log_cb:
+            log_cb(f"Target full size: {target_width_mm:.1f} x {pt_to_mm(target_height_pt):.1f} mm")
+        icc_profile = layout.icc_profile
+        compressed_icc = None
+        if layout.needs_straight_copy and icc_profile:
+            # Compress once per TIFF page. Verification compares the decoded
+            # ICC bytes directly with the original tag, for every panel.
+            candidate = zlib.compress(icc_profile, level=6)
+            if len(candidate) + len(_FLATE_FILTER) < len(icc_profile):
+                compressed_icc = candidate
         writers: list[_PdfImageWriter] = []
-        with StagedOutputSet(final_paths, overwrite=overwrite, cleanup_stale=cleanup_stale) as outputs:
-            try:
-                x_scale = target_width_pt / width
+        with StagedOutputSet(
+            final_paths, overwrite=overwrite, cleanup_stale=cleanup_stale, plan=output_plan
+        ) as outputs:
+            with ExitStack() as files:
+                # Reserve one eighth of a fixed job budget for the three
+                # small plain alternatives. Only mask and original use spools.
+                share = _SPOOL_BUDGET // len(panel_layout)
+                cache_bytes = share // 24
+                spool_bytes = max(1, (share - 3 * cache_bytes) // 2)
+
+                def spool() -> BinaryIO:
+                    return files.enter_context(
+                        tempfile.SpooledTemporaryFile(max_size=spool_bytes, dir=outdir)
+                    )
+
+                x_scale = artwork_width_pt / width
                 for panel, stage_path in zip(panel_layout, outputs.stage_paths, strict=True):
+                    check_cancelled()
                     panel_x0_pt = mm_to_pt(panel.outer_left)
                     panel_x1_pt = mm_to_pt(panel.outer_right)
-                    pixel_x0 = max(0, math.floor(panel_x0_pt / target_width_pt * width))
-                    pixel_x1 = min(width, math.ceil(panel_x1_pt / target_width_pt * width))
+                    pixel_x0 = max(0, math.floor(_pixel_edge(panel_x0_pt / artwork_width_pt * width)))
+                    pixel_x1 = min(width, math.ceil(_pixel_edge(panel_x1_pt / artwork_width_pt * width)))
+                    if pixel_x0 >= pixel_x1:
+                        raise ValueError(f"Panel {panel.index} lies outside the fitted {source_type} artwork.")
+                    # As in vector placement, center a partial height-fit crop
+                    # when the right edge extends past the source.
+                    margin = max(0.0, panel_x1_pt - artwork_width_pt) / 2
                     writers.append(
                         _PdfImageWriter(
-                            stage_path,
-                            pixel_width=pixel_x1 - pixel_x0,
-                            pixel_height=height,
+                            files.enter_context(stage_path.open("wb")),
+                            spool=spool,
+                            cache_bytes=cache_bytes,
+                            image=replace(layout, width=pixel_x1 - pixel_x0),
+                            compressed_icc=compressed_icc,
                             pixel_x0=pixel_x0,
-                            pixel_x1=pixel_x1,
-                            components=components,
                             page_width_pt=panel_x1_pt - panel_x0_pt,
                             page_height_pt=target_height_pt,
-                            image_x_pt=pixel_x0 * x_scale - panel_x0_pt,
+                            image_x_pt=pixel_x0 * x_scale - panel_x0_pt + margin,
                             image_width_pt=(pixel_x1 - pixel_x0) * x_scale,
-                            decode=decode,
-                            icc_profile=icc_profile,
+                            margin_pt=margin,
                         )
                     )
-                for rows in _iter_rows(tiff, page, width=width, height=height, components=components):
-                    if cancel_check and cancel_check():
-                        raise ExportCancelled("Export cancelled.")
-                    for writer in writers:
-                        writer.write(rows[:, writer.pixel_x0 : writer.pixel_x1, :].tobytes())
+                # Enter the pool last so an error drains all in-flight writes
+                # before ExitStack releases any file or compression resources.
+                pool = None
+                if layout.needs_straight_copy:
+                    pool = files.enter_context(ThreadPoolExecutor(max_workers=2, thread_name_prefix="tiff-pdf"))
+                active = writers
+                for replay in (False, True):
+                    for _, rows in blocks():
+                        check_cancelled()
+                        if bits == 16:
+                            rows = rows.astype(">u2", casting="equiv", copy=False)
+                        for writer in active:
+                            writer.write(rows, pool, replay)
+                        del rows
+                    check_cancelled()
+                    active = [writer for writer in active if writer.finish_streams(replay)]
+                    if not active:
+                        break
 
                 for writer in writers:
-                    writer.finish()
-                if verify_outputs:
-                    for path, panel in zip(outputs.stage_paths, panel_layout, strict=True):
-                        verify_pdf_output(
-                            path,
-                            expected_size_pt=(mm_to_pt(panel.outer_width), target_height_pt),
-                        )
-                outputs.commit()
-            finally:
-                for writer in writers:
-                    writer.close()
+                    check_cancelled()
+                    writer.finish(check_cancelled)
+            if verify_outputs:
+                for path, panel, writer in zip(outputs.stage_paths, panel_layout, writers, strict=True):
+                    check_cancelled()
+                    verify_pdf_output(
+                        path,
+                        expected_size_pt=(mm_to_pt(panel.outer_width), target_height_pt),
+                        expected_image=writer.image,
+                        check_cancelled=check_cancelled,
+                    )
+            check_cancelled()
+            outputs.commit(cancel_check=cancel_check)
 
     if log_cb:
-        log_cb(f"[LOSSLESS] Embedded original TIFF pixels into {len(final_paths)} PDF panel(s); no DPI rendering or resampling.")
+        alpha_note = f" with {layout.alpha} alpha" if layout.alpha else ""
+        log_cb(f"[LOSSLESS] Embedded original {bits}-bit {source_type} pixels{alpha_note} into {len(final_paths)} PDF panel(s) without resampling.")
+        if layout.needs_straight_copy:
+            log_cb("[LOSSLESS] Display and print use straight alpha. The PDF alternate retains the premultiplied source.")
     return final_paths
+
+
+# Existing direct callers use the TIFF-specific name.
+export_lossless_tiff_pdf = export_lossless_image_pdf

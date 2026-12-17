@@ -2,7 +2,7 @@
 setlocal
 
 REM Build Windows .exe for Artboard Cutter
-REM Prereq: Python 3.10+ installed and on PATH
+REM Prereq: Python 3.12+ installed and on PATH
 
 if not exist .venv\Scripts\python.exe (
   echo [1/5] Creating isolated build environment...

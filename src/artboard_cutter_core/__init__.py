@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from importlib import import_module
 
-
 _EXPORTS = {
     "ArtworkProfile": ("profiles", "ArtworkProfile"),
     "ExportCancelled": ("errors", "ExportCancelled"),
@@ -37,7 +36,7 @@ _EXPORTS = {
     "validate_output_name": ("profiles", "validate_output_name"),
 }
 
-__all__ = sorted(_EXPORTS)
+__all__ = list(_EXPORTS)
 
 
 def __getattr__(name: str):

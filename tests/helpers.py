@@ -10,7 +10,6 @@ except ImportError:
 
 from src.artboard_cutter_core.units import mm_to_pt
 
-
 FAILURE_ARTIFACT_DIR = Path("test_outputs") / "failures"
 
 
@@ -171,12 +170,14 @@ def save_ppm_diff_artifact(name: str, a, b):
 def require_tk_root(testcase):
     try:
         import tkinter as tk
-
+    except ImportError as exc:
+        testcase.skipTest(f"Tkinter unavailable for interactive GUI smoke tests: {exc}")
+    try:
         root = tk.Tk()
-        root.withdraw()
-        return root
-    except Exception as exc:
+    except tk.TclError as exc:
         testcase.skipTest(f"Tk unavailable for interactive GUI smoke tests: {exc}")
+    root.withdraw()
+    return root
 
 
 def is_windows() -> bool:

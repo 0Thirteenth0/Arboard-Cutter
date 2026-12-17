@@ -1,98 +1,52 @@
 #!/usr/bin/env python3
-"""
-Artboard Cutter â€” STABLE ROLLBACK (Raster-only, nonâ€‘uniform scaling + clean crops)
+"""Legacy raster-only crop CLI, with transactional panel replacement.
 
-This version restores the working behavior:
-  â€¢ Nonâ€‘uniformly scale the *entire* first page to (sum(widths)+2b) Ã— (h+2b)
-  â€¢ Slice into artboards using a fresh inâ€‘memory doc per crop + clip rectangle
-  â€¢ Force page boxes; optional edge hairline for visual checks
+Example:
+    python artboard_cutter.py input.pdf --b 20 --h 1200 --widths 1000 400 -o ./out --dpi 300
 
-Usage:
-  python artboard_cutter.py input.pdf --b 20 --h 1200 --widths 1000 1000 400 400 -o ./out --dpi 300 --log-transform --draw-edges
-
-Notes:
-  â€¢ Units for --b, --h, and --widths are millimetres.
-  â€¢ .ai files must be PDFâ€‘compatible (or export to PDF first).
-  â€¢ Increase --dpi (e.g., 600) for sharper output.
+All dimensions are in millimetres. AI files must be PDF-compatible.
 """
 
-#!/usr/bin/env python3
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
+
+from src.artboard_cutter_core.color_management import PreparedColorManagement
+from src.artboard_cutter_core.output_io import (
+    OutputConflictError,
+    OutputPlan,
+    StagedOutputSet,
+    build_output_paths,
+    protect_sources,
+)
+from src.artboard_cutter_core.pdf_io import force_page_boxes
+from src.artboard_cutter_core.profiles import validate_output_name
+from src.artboard_cutter_core.raster_export import (
+    _pixmap_is_unicolor,
+    _raise_if_silent_blank_render,
+    _render_crop,
+    choose_safe_raster_dpi,
+    render_dimensions,
+)
+from src.artboard_cutter_core.source_state import source_revision
+from src.artboard_cutter_core.units import compute_scale_matrix, mm_to_pt, pt_to_mm
+from src.artboard_cutter_core.validation import validate_export_values
+from src.artboard_cutter_core.vector_export import printable_page
+from src.artboard_cutter_core.verification import RasterPdfSpec, verify_pdf_output
 
 try:
     import pymupdf as fitz
 except ImportError:
     import fitz  # type: ignore
 
-PT_PER_MM = 72.0 / 25.4
-
-
-def mm_to_pt(mm: float) -> float:
-    return mm * PT_PER_MM
-
-
-def pt_to_mm(pt: float) -> float:
-    return pt / PT_PER_MM
-
-
-def _force_page_boxes(page: fitz.Page) -> None:
-    """Force all PDF boxes to the page rect."""
-    r = page.rect
-    for name in ("set_mediabox", "set_cropbox", "set_bleedbox", "set_trimbox", "set_artbox"):
-        setter = getattr(page, name, None)
-        if callable(setter):
-            try:
-                setter(r)
-            except Exception:
-                pass
-
 
 def _draw_hairline_border(page: fitz.Page) -> None:
     """Draw a 0.1 pt rectangle exactly on the page edges for visual verification."""
-    try:
-        shape = page.new_shape()
-        r = page.rect
-        shape.draw_rect(r)
-        shape.finish(color=(0, 0, 0), width=0.1, fill=None)
-        shape.commit()
-    except Exception:
-        pass
-
-
-def scale_page_raster(src_doc: fitz.Document, target_w_pt: float, target_h_pt: float,
-                      dpi: int, log: bool) -> bytes:
-    """
-    Rasterize the source first page and place it to fill the target page size exactly.
-    Returns the bytes of a single-page PDF at (target_w_pt Ã— target_h_pt).
-    """
-    src_page = src_doc.load_page(0)
-    src_rect = src_page.rect
-
-    # Pixel dims to render at requested DPI
-    target_w_in = target_w_pt / 72.0
-    target_h_in = target_h_pt / 72.0
-    px_w = max(1, int(target_w_in * dpi))
-    px_h = max(1, int(target_h_in * dpi))
-
-    # Matrix so pixmap roughly matches desired pixels
-    sx = px_w / src_rect.width
-    sy = px_h / src_rect.height
-    pix = src_page.get_pixmap(matrix=fitz.Matrix(sx, sy), alpha=False)
-
-    if log:
-        print(f"[RASTER] render target px: {px_w}Ã—{px_h}  matrix sx={sx:.6f} sy={sy:.6f}")
-
-    # Build 1-page PDF and stretch the raster to fill page (no aspect lock)
-    out_doc = fitz.open()
-    out_page = out_doc.new_page(width=target_w_pt, height=target_h_pt)
-    out_page.insert_image(out_page.rect, pixmap=pix, keep_proportion=False)
-    _force_page_boxes(out_page)
-
-    pdf_bytes = out_doc.tobytes()
-    out_doc.close()
-    return pdf_bytes
+    shape = page.new_shape()
+    shape.draw_rect(page.rect)
+    shape.finish(color=(0, 0, 0), width=0.1, fill=None)
+    shape.commit()
 
 
 def export_artboard_crops_from_scaled_pdf_bytes(
@@ -105,55 +59,64 @@ def export_artboard_crops_from_scaled_pdf_bytes(
     log: bool,
     draw_edges: bool,
     dpi: int = 300,
+    *,
+    overwrite: bool = False,
+    plan: OutputPlan | None = None,
 ) -> None:
-    """
-    Crop the scaled master by rasterizing only the desired region for each artboard,
-    and place it 1:1 onto an output page of the same size.
-    """
-    total_h_pt = mm_to_pt(height_mm + 2 * bleed_mm)
+    """Compatibility entry point for callers with a PDF already in memory."""
+    with fitz.open("pdf", scaled_pdf_bytes) as source:
+        _export_panels(
+            source, widths_mm, height_mm, bleed_mm, base_name, outdir,
+            log=log, draw_edges=draw_edges, dpi=dpi, overwrite=overwrite, plan=plan,
+        )
 
-    # Open scaled master once per crop to avoid PyMuPDF internal handle issues
-    cum_x_mm = 0.0
-    for idx, w_mm in enumerate(widths_mm):
-        x0_pt = mm_to_pt(cum_x_mm)
-        x1_pt = mm_to_pt(cum_x_mm + w_mm + 2 * bleed_mm)
-        clip_rect = fitz.Rect(x0_pt, 0.0, x1_pt, total_h_pt)
 
-        # Output page exactly equals clip size â†’ 1:1 mapping, no fitting
-        out = fitz.open()
-        out_page = out.new_page(width=clip_rect.width, height=clip_rect.height)
-        _force_page_boxes(out_page)
-
-        # Rasterize only the clip
-        src_once = fitz.open("pdf", scaled_pdf_bytes)
-        try:
-            sp = src_once.load_page(0)
-            pix = sp.get_pixmap(clip=clip_rect, dpi=dpi, alpha=False)
-        finally:
-            try:
-                src_once.close()
-            except Exception:
-                pass
-
-        # Place pixmap to fill page exactly
-        out_page.insert_image(out_page.rect, pixmap=pix, keep_proportion=False)
-
-        if draw_edges:
-            _draw_hairline_border(out_page)
-
-        out_name = f"{base_name}_{idx+1}.pdf"
-        out.save(outdir / out_name)
-        out.close()
-
-        if log:
-            print(
-                f"[CROP] {out_name}: x=[{pt_to_mm(x0_pt):.3f},{pt_to_mm(x1_pt):.3f}] mm  "
-                f"w={pt_to_mm(clip_rect.width):.3f} mm  h={pt_to_mm(clip_rect.height):.3f} mm"
+def _export_panels(source, widths_mm, height_mm, bleed_mm, base_name, outdir, *, log, draw_edges, dpi, overwrite, plan):
+    """Map each panel directly from the original. CLI bleed applies on every side."""
+    paths = build_output_paths(outdir, validate_output_name(base_name), len(widths_mm), "pdf")
+    full_width_pt = mm_to_pt(sum(widths_mm) + 2 * bleed_mm)
+    height_pt = mm_to_pt(height_mm + 2 * bleed_mm)
+    sizes = [(mm_to_pt(w + 2 * bleed_mm), height_pt) for w in widths_mm]
+    effective, _ = choose_safe_raster_dpi(sizes, dpi, "RGB")
+    if effective != dpi:
+        print(f"Reducing all panels from {dpi} to {effective} DPI to fit the raster memory budget.", file=sys.stderr)
+    color = PreparedColorManagement("Off", "RGB")
+    with (
+        StagedOutputSet(paths, overwrite=overwrite, plan=plan) as outputs,
+        printable_page(source, 0) as (doc, index),
+    ):
+        artwork = doc.load_page(index)
+        rect = artwork.rect
+        sx, sy = compute_scale_matrix(rect, full_width_pt, height_pt)
+        offset = 0.0
+        for width, size, stage in zip(widths_mm, sizes, outputs.stage_paths, strict=True):
+            x0, x1 = mm_to_pt(offset), mm_to_pt(offset + width + 2 * bleed_mm)
+            clip = fitz.Rect(rect.x0 + x0 / sx, rect.y0, rect.x0 + x1 / sx, rect.y1)
+            grid = render_dimensions(*size, effective)
+            pix = _render_crop(artwork, clip, *grid, color)
+            varies = not _pixmap_is_unicolor(pix)
+            _raise_if_silent_blank_render(artwork, varies, clip, sx, sy, color, pix.pixel(0, 0))
+            with fitz.open() as out:
+                page = out.new_page(width=size[0], height=size[1])
+                force_page_boxes(page)
+                page.insert_image(page.rect, pixmap=pix, keep_proportion=False)
+                if draw_edges:
+                    _draw_hairline_border(page)
+                raster_spec = RasterPdfSpec.capture(pix, page)
+                out.save(stage)
+            del pix
+            result = verify_pdf_output(
+                stage, expected_size_pt=size, source_varies=varies, expected_raster=raster_spec,
             )
-        else:
-            print(f"Exported {out_name}")
-
-        cum_x_mm += w_mm
+            if varies and result.uniform:
+                raise RuntimeError("Output is uniform but the source crop contains artwork.")
+            if log:
+                print(f"[CROP] x=[{pt_to_mm(x0):.3f},{pt_to_mm(x1):.3f}] mm  "
+                      f"grid={grid[0]}x{grid[1]} px at {effective} DPI")
+            offset += width
+        outputs.commit()
+    for path in paths:
+        print(f"Exported {path.name}")
 
 
 def parse_args():
@@ -166,6 +129,7 @@ def parse_args():
     p.add_argument("--dpi", type=int, default=300, help="Raster DPI for scaling and crops (default 300)")
     p.add_argument("--log-transform", action="store_true", help="Print debug info")
     p.add_argument("--draw-edges", action="store_true", help="Draw a 0.1pt border on outputs")
+    p.add_argument("--overwrite", action="store_true", help="Replace existing numbered panels as one set")
     return p.parse_args()
 
 
@@ -174,43 +138,41 @@ def main():
 
     in_path = Path(args.input)
     outdir = Path(args.outdir)
+    values = validate_export_values(
+        output_name=in_path.stem, bleed_mm=args.bleed_mm, widths_mm=args.widths,
+        height_mm=args.height_mm, overlap_mm=0, overlap_mode="shared",
+        dpi=args.dpi, export_format="pdf", preserve_vectors=False,
+    )
+    widths_mm = values.widths_mm
+    bleed_mm = values.bleed_mm
+    height_mm = values.height_mm
     outdir.mkdir(parents=True, exist_ok=True)
-
-    widths_mm = args.widths
-    bleed_mm = float(args.bleed_mm)
-    height_mm = float(args.height_mm)
 
     target_w_pt = mm_to_pt(sum(widths_mm) + 2 * bleed_mm)
     target_h_pt = mm_to_pt(height_mm + 2 * bleed_mm)
 
     print(f"Input: {in_path.name}")
     print(f"Bleed: {bleed_mm:.1f} mm   Height: {height_mm:.1f} mm   Artboards: {len(widths_mm)}")
-    print(f"Widths: {widths_mm} mm  â†’ total content width: {sum(widths_mm):.1f} mm")
-    print(f"Target full size (with outer bleeds): {pt_to_mm(target_w_pt):.1f} Ã— {pt_to_mm(target_h_pt):.1f} mm")
+    print(f"Widths: {widths_mm} mm  -> total content width: {sum(widths_mm):.1f} mm")
+    print(f"Target full size (with outer bleeds): {pt_to_mm(target_w_pt):.1f} x {pt_to_mm(target_h_pt):.1f} mm")
     print(f"Output dir: {outdir}")
 
-    # Open source
-    src = fitz.open(in_path)
-    try:
-        scaled_pdf_bytes = scale_page_raster(src, target_w_pt, target_h_pt, dpi=args.dpi, log=args.log_transform)
-    finally:
-        try:
-            src.close()
-        except Exception:
-            pass
-
-    export_artboard_crops_from_scaled_pdf_bytes(
-        scaled_pdf_bytes,
-        widths_mm,
-        height_mm,
-        bleed_mm,
-        in_path.stem,
-        outdir,
-        log=args.log_transform,
-        draw_edges=args.draw_edges,
-        dpi=args.dpi,
-    )
+    paths = build_output_paths(outdir, validate_output_name(in_path.stem), len(widths_mm), "pdf")
+    plan = OutputPlan.capture(paths, cleanup_stale=False)
+    plan = replace(plan, source=(in_path, source_revision(in_path)))
+    protect_sources([plan], [in_path])
+    if plan.existing and not args.overwrite:
+        raise OutputConflictError(f"{plan.existing[0].path} already exists. Use --overwrite to replace panels.")
+    with fitz.open(in_path) as src:
+        _export_panels(
+            src, widths_mm, height_mm, bleed_mm, in_path.stem, outdir,
+            log=args.log_transform, draw_edges=args.draw_edges, dpi=args.dpi,
+            overwrite=args.overwrite, plan=plan,
+        )
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, fitz.mupdf.FzErrorBase) as exc:
+        sys.exit(f"Export failed: {exc}")

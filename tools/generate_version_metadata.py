@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-from pathlib import Path
 import sys
+from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
-
-from src.artboard_cutter_core.version import APP_VERSION
 
 
 def version_parts(version: str) -> tuple[int, int, int, int]:
@@ -18,6 +15,8 @@ def version_parts(version: str) -> tuple[int, int, int, int]:
 
 
 def main() -> None:
+    from src.artboard_cutter_core.version import APP_VERSION
+
     numeric = version_parts(APP_VERSION)
     version_tuple = ", ".join(str(value) for value in numeric)
     version_info = f"""VSVersionInfo(
@@ -59,4 +58,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(PROJECT_ROOT))
     main()

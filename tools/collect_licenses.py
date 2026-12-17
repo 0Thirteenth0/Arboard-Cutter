@@ -1,12 +1,11 @@
 """Collect unmodified dependency notices for Windows release packaging."""
 from __future__ import annotations
 
-from importlib import metadata
 import json
-from pathlib import Path
 import shutil
 import sys
-
+from importlib import metadata
+from pathlib import Path
 
 DISTRIBUTIONS = (
     'PyMuPDF', 'Pillow', 'tkinterdnd2', 'pywin32', 'numpy',
@@ -24,6 +23,7 @@ def is_license_file(path: Path) -> bool:
 def collect_licenses(target: Path) -> dict:
     target.mkdir(parents=True, exist_ok=True)
     manifest = {'python': sys.version.split()[0], 'distributions': {}}
+    copies = {}
     for name in DISTRIBUTIONS:
         distribution = metadata.distribution(name)
         files = [p for p in (metadata.files(name) or []) if is_license_file(Path(p))]
@@ -35,29 +35,38 @@ def collect_licenses(target: Path) -> dict:
             if relative.is_absolute() or '..' in relative.parts:
                 raise RuntimeError(f'Unsafe license path for {name}: {file}')
             source = Path(distribution.locate_file(file))
-            destination = target / name / relative
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
-            copied.append(destination.relative_to(target).as_posix())
+            destination = Path(name) / relative
+            copies[destination] = source
+            copied.append(destination.as_posix())
         manifest['distributions'][name] = {
             'version': distribution.version, 'files': sorted(copied),
         }
 
     # CPython's combined license includes notices for its bundled libraries.
     runtime = Path(sys.base_prefix)
-    runtime_files = [
-        (runtime / 'LICENSE.txt', target / 'Python' / 'LICENSE.txt'),
-        (runtime / 'tcl' / 'tk8.6' / 'license.terms', target / 'TclTk' / 'license.terms'),
-    ]
     # TkDND's complete license is in its script header, not the Python wrapper license.
     dnd = metadata.distribution('tkinterdnd2')
-    runtime_files.append((
-        Path(dnd.locate_file('tkinterdnd2/tkdnd/win-x64/tkdnd.tcl')),
-        target / 'TkDND' / 'tkdnd.tcl',
-    ))
-    for source, destination in runtime_files:
+    runtime_files = {
+        Path('Python/LICENSE.txt'): runtime / 'LICENSE.txt',
+        Path('TclTk/license.terms'): runtime / 'tcl' / 'tk8.6' / 'license.terms',
+        Path('TkDND/tkdnd.tcl'): Path(dnd.locate_file('tkinterdnd2/tkdnd/win-x64/tkdnd.tcl')),
+    }
+    copies.update(runtime_files)
+    manifest['runtime_files'] = sorted(path.as_posix() for path in runtime_files)
+
+    # The installer and executable both package this directory recursively.
+    # Reject untracked material before overwriting existing notices.
+    expected = {*copies, Path('manifest.json')}
+    for path in (target, *target.rglob('*')):
+        if path.is_symlink() or path.is_junction():
+            raise RuntimeError(f'Unexpected link in license directory: {path}')
+        if not path.is_dir() and path.relative_to(target) not in expected:
+            raise RuntimeError(f'Unexpected file in license directory: {path}. Use a clean build directory.')
+    for source in copies.values():
         if not source.is_file():
             raise RuntimeError(f'Required runtime license file is missing: {source}')
+    for relative, source in copies.items():
+        destination = target / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
     (target / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')

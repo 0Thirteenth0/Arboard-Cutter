@@ -4,7 +4,6 @@ from pathlib import Path
 from src.artboard_cutter_core.version import APP_VERSION
 from tools.generate_version_metadata import version_parts
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -19,6 +18,11 @@ class VersionMetadataTests(unittest.TestCase):
         self.assertEqual(version_parts("1.2.3"), (1, 2, 3, 0))
         with self.assertRaises(ValueError):
             version_parts("1.2-beta")
+
+    def test_installer_can_package_the_exact_verified_executable(self):
+        installer = (PROJECT_ROOT / "installer" / "ArtboardCutter.iss").read_text(encoding="utf-8")
+        self.assertIn("#ifndef AppExePath", installer)
+        self.assertIn('Source: "{#AppExePath}"', installer)
 
     def test_installer_registers_dedicated_job_extension(self):
         installer = (PROJECT_ROOT / "installer" / "ArtboardCutter.iss").read_text(encoding="utf-8")

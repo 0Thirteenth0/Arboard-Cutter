@@ -30,6 +30,13 @@ def _version_tuple(value: str) -> tuple[int, ...]:
         return (0,)
 
 
+def _decode_manifest(data: bytes) -> dict:
+    payload = json.loads(data.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise TypeError("The update manifest must contain a JSON object.")
+    return payload
+
+
 def check_for_update(manifest_url: str = UPDATE_MANIFEST_URL, timeout: float = 5.0) -> UpdateInfo:
     if not manifest_url:
         raise ValueError("No update manifest URL is configured for this build.")
@@ -38,11 +45,11 @@ def check_for_update(manifest_url: str = UPDATE_MANIFEST_URL, timeout: float = 5
     request = Request(manifest_url, headers={"User-Agent": f"ArtboardCutter/{APP_VERSION}"})
     with urlopen(request, timeout=timeout) as response:
         try:
-            payload = json.loads(response.read().decode("utf-8"))
+            payload = _decode_manifest(response.read())
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError("The update manifest is not valid UTF-8 JSON.") from exc
-    if not isinstance(payload, dict):
-        raise ValueError("The update manifest must contain a JSON object.")
+        except TypeError as exc:
+            raise ValueError(str(exc)) from exc
     version = str(payload.get("version", "")).strip()
     download_url = str(payload.get("download_url", "")).strip()
     if not version or not download_url.lower().startswith("https://"):

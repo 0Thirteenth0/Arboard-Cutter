@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import tempfile
-from datetime import datetime
+from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
@@ -14,7 +14,7 @@ from .settings import default_log_dir
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
-            "timestamp": datetime.fromtimestamp(record.created).isoformat(timespec="seconds"),
+            "timestamp": datetime.fromtimestamp(record.created, tz=UTC).astimezone().isoformat(timespec="seconds"),
             "level": record.levelname,
             "module": record.name,
             "message": record.getMessage(),

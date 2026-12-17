@@ -1,20 +1,21 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from .concurrency import PDF_OPERATION_LOCK
-from .errors import ExportCancelled, ExportError
+from .errors import ExportCancelled, ExportError, error_message
 from .layout import compute_panel_layout
 from .logging_config import get_logger, log_event
-from .lossless_tiff_pdf import export_lossless_tiff_pdf
+from .lossless_tiff_pdf import export_lossless_image_pdf, inspect_lossless_tiff
+from .output_io import OutputPlan, build_output_paths, protect_sources
 from .pdf_io import open_pdf_robust
 from .profiles import validate_output_name
 from .raster_export import export_artboards_streaming_from_src
 from .units import mm_to_pt, pt_to_mm
-from .vector_export import export_artboards_vector_uniform
 from .validation import validate_export_values
+from .vector_export import export_artboards_vector_uniform
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,7 @@ class ExportOptions:
     icc_profile_path: str = ""
     rendering_intent: str = "Perceptual"
     verify_outputs: bool = True
+    output_plan: OutputPlan | None = None
 
 
 @dataclass(frozen=True)
@@ -58,13 +60,24 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
     vector_logger = get_logger("vector_export", filename="vector_mode.log")
 
     try:
-        src = open_pdf_robust(file_path)
+        # A display pixmap loses high-depth and transparent sample values.
+        suffix = file_path.suffix.lower()
+        native_image = options.preserve_vectors and (
+            suffix == ".png" or (
+                suffix in {".tif", ".tiff"} and inspect_lossless_tiff(file_path, options.page_index)[1] is not None
+            )
+        )
+        src = None if native_image else open_pdf_robust(file_path)
     except Exception as e:
-        log_event(app_logger, 40, "source_open_failed", file=str(file_path), error=str(e))
+        reason = error_message(e)
+        log_event(app_logger, 40, "source_open_failed", file=str(file_path), error=reason)
         if log_cb:
-            log_cb(f"[ERROR] {file_path}: {e}")
-            log_cb("Tip: If this is a OneDrive file, right-click -> 'Always keep on this device'.")
-        raise ExportError(f"Could not open source file: {file_path}") from e
+            log_cb(f"[ERROR] {file_path}: {reason}")
+            if isinstance(e, OSError):
+                log_cb("Tip: If this is a OneDrive file, right-click -> 'Always keep on this device'.")
+        if isinstance(e, ValueError):
+            raise ExportError(f"Export failed for {file_path.name}: {reason}") from e
+        raise ExportError(f"Could not open source file: {file_path}. {reason}") from e
 
     try:
         base_name = validate_output_name(options.output_name or file_path.stem)
@@ -80,12 +93,15 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
             preserve_vectors=options.preserve_vectors,
             color_mode=options.color_mode,
         )
-        if options.page_index < 0 or options.page_index >= src.page_count:
+        if src is not None and (options.page_index < 0 or options.page_index >= src.page_count):
             raise ValueError(
                 f"Source page index {options.page_index} is outside the document's {src.page_count} page(s)."
             )
         if options.cancel_check and options.cancel_check():
             raise ExportCancelled("Export cancelled.")
+        native_image = native_image or (
+            values.preserve_vectors and getattr(src, "supports_lossless_raster_pdf", False)
+        )
 
         bleed_eff = values.bleed_mm
         panel_layout, target_w_mm, overlap_mm = compute_panel_layout(
@@ -99,10 +115,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
         target_h_pt = mm_to_pt(target_h_mm)
 
         export_fmt = values.export_format
-        lossless_tiff_pdf = values.preserve_vectors and getattr(src, "supports_lossless_raster_pdf", False)
-        preserve_vectors = values.preserve_vectors and (
-            getattr(src, "supports_pdf_preserve", True) or lossless_tiff_pdf
-        )
+        preserve_vectors = native_image or (values.preserve_vectors and getattr(src, "supports_pdf_preserve", True))
 
         if values.preserve_vectors and not preserve_vectors and log_cb:
             log_cb(
@@ -119,14 +132,14 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 f"Mode: {values.overlap_mode}   Height: {values.height_mm:.1f} mm   Artboards: {len(values.widths_mm)}"
             )
             log_cb(f"Widths: {', '.join(str(int(w)) if float(w).is_integer() else str(w) for w in values.widths_mm)} mm")
-            if preserve_vectors and options.vector_fit_mode == "width":
+            if preserve_vectors and not native_image and options.vector_fit_mode == "width":
                 page = src.load_page(options.page_index)
                 scale = (target_w_pt / float(page.rect.width)) if page.rect.width else 1.0
                 calc_h_mm = pt_to_mm(scale * float(page.rect.height))
                 log_cb(f"Target full size (vector/fit WIDTH): {pt_to_mm(target_w_pt):.1f} x {calc_h_mm:.1f} mm")
-            else:
+            elif not native_image:
                 log_cb(f"Target full size: {pt_to_mm(target_w_pt):.1f} x {pt_to_mm(target_h_pt):.1f} mm")
-            preserve_mode = "LOSSLESS RASTER PDF" if lossless_tiff_pdf else (
+            preserve_mode = "LOSSLESS RASTER PDF" if native_image else (
                 "PDF PRESERVE (stretch)" if options.vector_fit_mode == "stretch" else f"PDF PRESERVE (fit {options.vector_fit_mode})"
             )
             mode = preserve_mode if preserve_vectors else "RASTER (non-uniform)"
@@ -147,9 +160,14 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
 
         outdir = options.output_root
         outdir.mkdir(parents=True, exist_ok=True)
+        plan = options.output_plan or OutputPlan.capture(
+            build_output_paths(outdir, base_name, len(panel_layout), export_fmt, preserve_vectors=preserve_vectors),
+            cleanup_stale=options.cleanup_stale,
+        )
+        protect_sources([plan], [file_path])
 
-        if lossless_tiff_pdf:
-            output_paths = export_lossless_tiff_pdf(
+        if native_image:
+            output_paths = export_lossless_image_pdf(
                 file_path,
                 page_index=options.page_index,
                 widths_mm=values.widths_mm,
@@ -159,6 +177,8 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 overlap_mode=values.overlap_mode,
                 base_name=base_name,
                 outdir=outdir,
+                fit_mode=options.vector_fit_mode,
+                output_plan=plan,
                 overwrite=options.overwrite,
                 cleanup_stale=options.cleanup_stale,
                 cancel_check=options.cancel_check,
@@ -179,6 +199,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 page_index=options.page_index,
                 log_cb=log_cb,
                 structured_logger=vector_logger,
+                output_plan=plan,
                 overwrite=options.overwrite,
                 cleanup_stale=options.cleanup_stale,
                 cancel_check=options.cancel_check,
@@ -199,6 +220,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 log_cb,
                 page_index=options.page_index,
                 structured_logger=app_logger,
+                output_plan=plan,
                 overwrite=options.overwrite,
                 cleanup_stale=options.cleanup_stale,
                 cancel_check=options.cancel_check,
@@ -218,13 +240,16 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
         log_event(app_logger, 30, "export_file_cancelled", file=str(file_path))
         raise
     except Exception as exc:
+        reason = error_message(exc)
         app_logger.exception(
             "export_file_failed",
-            extra={"extra_data": {"action": "export_file_failed", "file": str(file_path), "error": str(exc)}},
+            extra={"extra_data": {"action": "export_file_failed", "file": str(file_path), "error": reason}},
         )
-        raise ExportError(f"Export failed for {Path(file_path).name}: {exc}") from exc
+        raise ExportError(f"Export failed for {Path(file_path).name}: {reason}") from exc
     finally:
-        try:
-            src.close()
-        except Exception:
-            pass
+        if src is not None:
+            try:
+                src.close()
+            except Exception:
+                # Preserve both the original failure and any already committed result.
+                app_logger.exception("Could not close source artwork %s", file_path)

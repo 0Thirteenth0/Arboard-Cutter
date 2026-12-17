@@ -7,6 +7,7 @@ on:
 jobs:
   test-and-package:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -21,11 +22,15 @@ jobs:
       - name: Generate release metadata
         run: |
           python tools/generate_version_metadata.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/collect_licenses.py
 
       - name: Compile and test
         run: |
           python -m compileall -q artboard_cutter.py artboard_cutter_gui_advanced.py src tests tools packaging_hooks
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -q
 
       - name: Build executable
@@ -40,6 +45,19 @@ jobs:
             throw "Packaged self-test timed out after 60 seconds."
           }
           if ($process.ExitCode -ne 0) { throw "Packaged self-test failed with exit code $($process.ExitCode)." }
+
+      - name: Verify installation, upgrade and removal on disposable Windows runner
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Item .\dist\ArtboardCutter.exe).VersionInfo.ProductVersion
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          & $compiler .\installer\ArtboardCutter.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
+          Copy-Item -LiteralPath .\dist\ArtboardCutter.exe -Destination .\release
+          Compress-Archive -LiteralPath LICENSE,NOTICE,THIRD_PARTY_NOTICES.md,build\licenses `
+            -DestinationPath ".\release\ArtboardCutter-$version-Licenses.zip"
+          & .\tools\test_installer.ps1 -PackageDirectory "$PWD\release"
 
       - uses: actions/upload-artifact@v4
         with:

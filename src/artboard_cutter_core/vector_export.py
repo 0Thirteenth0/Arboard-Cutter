@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import math
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 try:
@@ -11,98 +13,303 @@ except ImportError:
 from .errors import ExportCancelled
 from .layout import compute_panel_layout
 from .logging_config import log_event
-from .output_io import StagedOutputSet, build_output_paths
+from .lossless_tiff_pdf import export_lossless_image_pdf, inspect_lossless_tiff
+from .output_io import OutputPlan, StagedOutputSet, build_output_paths
 from .pdf_io import force_page_boxes, page_box_snapshot
 from .units import mm_to_pt, pt_to_mm
-from .verification import verify_pdf_output
+from .verification import vector_probe_color, verify_pdf_output
 
 
-def _ocg_objects(doc) -> list[tuple[int, str]]:
-    """Return optional-content group xrefs and names in stable PDF object order."""
-    groups = []
-    for xref in range(1, doc.xref_length()):
-        try:
-            if doc.xref_get_key(xref, "Type")[1] != "/OCG":
-                continue
-            name_type, name = doc.xref_get_key(xref, "Name")
-        except Exception:
-            continue
-        groups.append((xref, name if name_type == "string" else ""))
-    return groups
+def _copy_render_context(source, page_index: int, target) -> None:
+    """Preserve page blending, output profiles and layer state on each placement.
 
-
-def _ocg_default_states(doc) -> list[tuple[str, bool]]:
-    """Capture each source layer's initial visibility without changing the document."""
-    groups = _ocg_objects(doc)
-    if not groups:
-        return []
-    try:
-        layer = doc.get_layer() or {}
-    except Exception:
-        layer = {}
-    explicitly_on = set(layer.get("on", ()))
-    explicitly_off = set(layer.get("off", ()))
-    defaults = []
-    for xref, name in groups:
-        if xref in explicitly_off:
-            visible = False
-        elif xref in explicitly_on:
-            visible = True
-        else:
-            # PDF viewers treat an OCG as visible when the default configuration
-            # does not explicitly place it in /OFF.
-            visible = True
-        defaults.append((name, visible))
-    return defaults
-
-
-def _restore_ocg_default_states(output_doc, source_states: list[tuple[str, bool]]) -> None:
-    """Rebuild /OCProperties after show_pdf_page imports Illustrator layers.
-
-    PyMuPDF imports the OCG objects referenced by page content but not the source
-    catalog's /OCProperties entry. Without that entry, PDF viewers show every
-    imported group, including Illustrator layers that were hidden at export time.
+    The form copied by show_pdf_page omits the page transparency group and
+    document-level color context. Use the page's existing graft map so ICC
+    streams and /ON and /OFF references retain their identities, including
+    layers with duplicate names. Every intermediate and final PDF has one page.
     """
-    output_groups = _ocg_objects(output_doc)
-    if not output_groups or not source_states:
-        return
+    mupdf = fitz.mupdf
 
-    states_by_name: dict[str, list[bool]] = {}
-    for name, visible in source_states:
-        states_by_name.setdefault(name, []).append(visible)
-    name_offsets: dict[str, int] = {}
-    all_refs = []
-    on_refs = []
-    off_refs = []
-    for xref, name in output_groups:
-        all_refs.append(f"{xref} 0 R")
-        occurrences = states_by_name.get(name, ())
-        occurrence = name_offsets.get(name, 0)
-        visible = occurrences[occurrence] if occurrence < len(occurrences) else True
-        name_offsets[name] = occurrence + 1
-        (on_refs if visible else off_refs).append(f"{xref} 0 R")
+    def copy_keys(src, dst, keys):
+        for key in keys:
+            value = mupdf.pdf_dict_gets(src, key)
+            if not mupdf.pdf_is_null(value):
+                graft = target.Graftmaps[source._graft_id].this
+                mupdf.pdf_dict_puts(dst, key, mupdf.pdf_graft_mapped_object(graft, value))
 
-    output_doc.xref_set_key(
-        output_doc.pdf_catalog(),
-        "OCProperties",
-        "<< "
-        f"/OCGs [{' '.join(all_refs)}] "
-        "/D << "
-        f"/ON [{' '.join(on_refs)}] "
-        f"/OFF [{' '.join(off_refs)}] "
-        f"/Order [{' '.join(all_refs)}] "
-        "/RBGroups [] "
-        ">> >>",
+    def catalog(doc):
+        return mupdf.pdf_dict_gets(mupdf.pdf_trailer(mupdf.PdfDocument(doc.this)), "Root")
+
+    copy_keys(catalog(source), catalog(target), ("OCProperties", "OutputIntents"))
+    src_page = source[page_index]
+    dst_page = target[0]
+    copy_keys(
+        mupdf.pdf_page_from_fz_page(src_page.this).obj(),
+        mupdf.pdf_page_from_fz_page(dst_page.this).obj(),
+        ("Group", "OutputIntents"),
     )
 
 
-def _pdf_clip_varies(doc, page_index: int, clip) -> bool:
+def _check_printable_links(source, mask) -> None:
+    """Reject printable link artwork that would disappear with the action.
+
+    MuPDF's annotation iterators omit links. Read the actual array so direct
+    dictionaries without an xref are covered too.
+    """
+    mupdf = fitz.mupdf
+    annotations = mupdf.pdf_dict_gets(source.obj(), "Annots")
+    for index in range(mupdf.pdf_array_len(annotations)):
+        link = mupdf.pdf_array_get(annotations, index)
+        if mupdf.pdf_to_name(mupdf.pdf_dict_gets(link, "Subtype")) != "Link":
+            continue
+        flags = mupdf.pdf_to_int(mupdf.pdf_dict_gets(link, "F"))
+        if flags & mask != fitz.PDF_ANNOT_IS_PRINT:
+            continue
+        if not mupdf.pdf_is_null(mupdf.pdf_dict_gets(link, "AP")):
+            raise ValueError("A link has a custom print appearance.")
+        # A border can print even without /AP. /BS supersedes /Border and
+        # both default to a one-point line unless a zero width is specified.
+        style = mupdf.pdf_dict_gets(link, "BS")
+        if mupdf.pdf_is_null(style):
+            width = mupdf.pdf_array_get(mupdf.pdf_dict_gets(link, "Border"), 2)
+        else:
+            width = mupdf.pdf_dict_gets(style, "W")
+        if not mupdf.pdf_is_number(width) or mupdf.pdf_to_real(width) != 0:
+            raise ValueError("A link has a printable border.")
+
+
+def _printable_marks(page):
+    """Iterate annotations then widgets in MuPDF's paint order."""
+    mupdf = fitz.mupdf
+    source = mupdf.pdf_page_from_fz_page(page.this)
+    # NO_VIEW suppresses screen display only. A print-only mark must survive.
+    mask = fitz.PDF_ANNOT_IS_PRINT | fitz.PDF_ANNOT_IS_HIDDEN | fitz.PDF_ANNOT_IS_INVISIBLE
+    _check_printable_links(source, mask)
+    for first, advance in (
+        (mupdf.pdf_first_annot, mupdf.pdf_next_annot),
+        (mupdf.pdf_first_widget, mupdf.pdf_next_widget),
+    ):
+        mark = first(source)
+        while mark.m_internal:
+            flags = mupdf.pdf_annot_flags(mark)
+            if flags & mask == fitz.PDF_ANNOT_IS_PRINT:
+                yield mark
+            mark = advance(mark)
+
+
+def _copy_printable_appearances(page, target) -> None:
+    """Place only the selected vector appearances on the temporary page.
+
+    show_pdf_page omits annotations. Baking the whole document would include
+    screen-only comments and misplace NoRotate marks. Use the original page's
+    transform and the same graft map as the page resources and layer catalog.
+    """
+    mupdf = fitz.mupdf
+    source = page.parent
+    graft = target.Graftmaps[source._graft_id].this
+    output = target[0]
+    dest_page = mupdf.pdf_page_from_fz_page(output.this)
+    resources = mupdf.pdf_page_resources(dest_page)
+    if mupdf.pdf_is_null(resources):
+        resources = mupdf.pdf_dict_puts_dict(dest_page.obj(), "Resources", 2)
+    if not mupdf.pdf_is_dict(resources):
+        raise ValueError("The page has invalid resources.")
+
+    def add_resource(group, obj):
+        entries = mupdf.pdf_dict_gets(resources, group)
+        if mupdf.pdf_is_null(entries):
+            entries = mupdf.pdf_dict_puts_dict(resources, group, 1)
+        if not mupdf.pdf_is_dict(entries):
+            raise ValueError(f"Invalid {group} resources.")
+        index = mupdf.pdf_dict_len(entries)
+        while not mupdf.pdf_is_null(mupdf.pdf_dict_gets(entries, f"Print{index}")):
+            index += 1
+        name = f"Print{index}"
+        mupdf.pdf_dict_puts(entries, name, mupdf.pdf_graft_mapped_object(graft, obj))
+        return name
+
+    needs_appearances = source.xref_get_key(source.pdf_catalog(), "AcroForm/NeedAppearances") == ("bool", "true")
+    commands = []
+    for mark in _printable_marks(page):
+        if needs_appearances and mupdf.pdf_annot_type(mark) == fitz.PDF_ANNOT_WIDGET:
+            raise ValueError("The form requests regenerated appearances.")
+        # pdf_annot_ap resolves the active /AS state, including check boxes.
+        appearance = mupdf.pdf_annot_ap(mark)
+        if (
+            not mupdf.pdf_is_stream(appearance)
+            or mupdf.pdf_to_name(mupdf.pdf_dict_gets(appearance, "Subtype")) != "Form"
+        ):
+            raise ValueError("A stored normal appearance is missing or unsupported.")
+        matrix = mupdf.pdf_annot_transform(mark)
+        values = (matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f)
+        if not all(map(math.isfinite, values)) or matrix.a * matrix.d == matrix.b * matrix.c:
+            raise ValueError("The appearance has an invalid placement.")
+        layer = mupdf.pdf_dict_gets(mupdf.pdf_annot_obj(mark), "OC")
+        if not mupdf.pdf_is_null(layer):
+            commands.append(f"/OC /{add_resource('Properties', layer)} BDC")
+        name = add_resource("XObject", appearance)
+        commands.append(f"q {fitz.format_g(values)} cm /{name} Do Q")
+        if not mupdf.pdf_is_null(layer):
+            commands.append("EMC")
+    if commands:
+        # Reset graphics state before the marks even if the artwork left a
+        # transformation or clipping path in effect.
+        output.wrap_contents()
+        fitz.TOOLS._insert_contents(output, b"q\n", overlay=False)
+        overlay = "\nQ\n" + "\n".join(commands) + "\n"
+        fitz.TOOLS._insert_contents(output, overlay.encode("ascii"), overlay=True)
+
+
+@contextmanager
+def _print_layers(doc):
+    """Apply Print events to MuPDF's transient layer state, never the catalog.
+
+    Print usage alone suppresses disabled groups before checking PrintState.
+    Resolve each rule by object reference since duplicate layer names are legal.
+    """
+    mupdf = fitz.mupdf
+    pdf = mupdf.PdfDocument(doc.this)
+    get = mupdf.pdf_dict_gets
+    catalog = get(mupdf.pdf_trailer(pdf), "Root")
+    properties = get(catalog, "OCProperties")
+    rules = get(get(properties, "D"), "AS")
+    groups = get(properties, "OCGs")
+
+    def items(array):
+        return (mupdf.pdf_array_get(array, i) for i in range(mupdf.pdf_array_len(array)))
+
+    error = "Unsupported PDF print layer rule. Flatten the intended print appearance in a copy before exporting."
+    targets = set()
+    for rule in items(rules):
+        if mupdf.pdf_to_name(get(rule, "Event")) != "Print":
+            continue
+        if {mupdf.pdf_to_name(category) for category in items(get(rule, "Category"))} != {"Print"}:
+            raise ValueError(error)
+        selected = get(rule, "OCGs")
+        if mupdf.pdf_is_null(selected):
+            selected = groups
+        if not mupdf.pdf_is_array(selected):
+            raise ValueError(error)
+        targets.update(mupdf.pdf_to_num(group) for group in items(selected))
+
+    changes = {}
+    expected = []
+    if targets:
+        if 0 in targets or mupdf.pdf_count_layers(pdf) != mupdf.pdf_array_len(groups):
+            raise ValueError(error)
+        # MuPDF 1.28.2 indexes layers by descending object number, independent
+        # of catalog or UI order. Verify the result by reference before paint.
+        layers = sorted(items(groups), key=mupdf.pdf_to_num, reverse=True)
+        for index, group in enumerate(layers):
+            ref = mupdf.pdf_to_num(group)
+            if ref not in targets:
+                continue
+            targets.remove(ref)
+            state = get(get(get(group, "Usage"), "Print"), "PrintState")
+            if mupdf.pdf_is_null(state):
+                continue
+            value = mupdf.pdf_to_name(state)
+            if value not in {"ON", "OFF"}:
+                raise ValueError(error)
+            expected.append((group, value == "OFF"))
+            enabled = mupdf.pdf_layer_is_enabled(pdf, index)
+            if enabled != (value == "ON"):
+                changes[index] = enabled
+        if targets:
+            raise ValueError(error)
+
+    try:
+        for index, previous in changes.items():
+            mupdf.pdf_enable_layer(pdf, index, not previous)
+        for group, hidden in expected:
+            if mupdf.pdf_is_ocg_hidden(pdf, mupdf.PdfResourceStack(), "Print", group) != hidden:
+                raise ValueError(error)
+        yield
+    finally:
+        for index, previous in changes.items():
+            mupdf.pdf_enable_layer(pdf, index, previous)
+
+
+def print_pixmap(page, **kwargs):
+    """Render the prepared page using the PDF's print layer configuration.
+
+    Page.get_pixmap builds its display list for screen viewing. Build that
+    list with Print usage when optional content is present. The display
+    list still accepts the caller's exact panel matrix and bounded clip.
+    """
+    doc = getattr(page, "parent", None)
+    if not getattr(doc, "is_pdf", False) or doc.xref_get_key(doc.pdf_catalog(), "OCProperties")[0] == "null":
+        return page.get_pixmap(**kwargs)
+    mupdf = fitz.mupdf
+    source = mupdf.pdf_page_from_fz_page(page.this)
+    commands = fitz.DisplayList(mupdf.fz_bound_page(page.this))
+    device = mupdf.fz_new_list_device(commands.this)
+    try:
+        with _print_layers(doc):
+            mupdf.pdf_run_page_with_usage(source, device, mupdf.FzMatrix(), "Print", mupdf.FzCookie())
+    finally:
+        mupdf.fz_close_device(device)
+    return commands.get_pixmap(**kwargs)
+
+
+@contextmanager
+def printable_page(doc, page_index: int, *, unrotate: bool = False):
+    """Share one print appearance policy between preview, raster and vector output.
+
+    Rasterization uses the page rotation. Vector placement rotates the content
+    explicitly, so only that path needs an unrotated source. Never modify the
+    original document or copy unannotated pages unnecessarily.
+    """
+    if not getattr(doc, "is_pdf", False):
+        yield doc, page_index
+        return
     page = doc.load_page(page_index)
-    longest = max(1.0, float(clip.width), float(clip.height))
-    scale = min(1.0, 128.0 / longest)
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, colorspace=fitz.csRGB, alpha=False)
-    value = getattr(pix, "is_unicolor", False)
-    return not bool(value() if callable(value) else value)
+    annotated = doc.xref_get_key(page.xref, "Annots")[0] != "null"
+    if not annotated and not (unrotate and page.rotation):
+        yield doc, page_index
+        return
+    with fitz.open() as prepared:
+        prepared.insert_pdf(
+            doc,
+            from_page=page_index,
+            to_page=page_index,
+            rotate=0 if unrotate else page.rotation,
+            links=False,
+            annots=False,
+            widgets=False,
+            final=0,  # Keep the graft map for layers and printable appearances.
+        )
+        _copy_render_context(doc, page_index, prepared)
+        if annotated:
+            try:
+                _copy_printable_appearances(page, prepared)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Cannot preserve printable annotations or form fields on page {page_index + 1}. "
+                    f"Flatten printable appearances in a copy of the PDF and retry. {exc}"
+                ) from exc
+        yield prepared, 0
+
+
+def _to_source(visible_rect, unrotated_rect, rotation):
+    """Map visible physical bounds back to the source, including /UserUnit."""
+    undo_rotation = fitz.Matrix(-rotation)
+    return undo_rotation * (visible_rect * undo_rotation).torect(unrotated_rect)
+
+
+def _verify_panel(path, name, size_pt, source, clip, log_cb, rotation=0) -> None:
+    result = verify_pdf_output(path, expected_size_pt=size_pt, vector_probe=True)
+    if result.uniform:
+        # A solid panel is valid if the entire source crop has that color.
+        # The source was unrotated for placement in all modes.
+        source_size = size_pt[::-1] if rotation % 180 else size_pt
+        expected = vector_probe_color(source, clip, source_size)
+        if expected is None or expected != result.uniform_rgb:
+            raise RuntimeError(
+                f"Output verification failed for {name}: blank/uniform output does not match the source crop."
+            )
+    if log_cb:
+        log_cb(f"[VERIFY] {result.summary}")
 
 
 def export_artboards_vector_uniform(
@@ -122,20 +329,38 @@ def export_artboards_vector_uniform(
     cleanup_stale: bool = False,
     cancel_check=None,
     verify_outputs: bool = True,
+    output_plan: OutputPlan | None = None,
 ):
     fit_mode = str(fit_mode or "stretch").strip().lower()
     if fit_mode not in {"stretch", "width", "height"}:
         raise ValueError(f"Unsupported PDF Preserve fit mode: {fit_mode}")
-    working_doc = src_doc
-    converted_doc = None
-    if not getattr(src_doc, "is_pdf", True):
-        converted_doc = fitz.open("pdf", src_doc.convert_to_pdf())
-        working_doc = converted_doc
+    with ExitStack() as temporary_docs:
+        working_doc = src_doc
+        if not getattr(src_doc, "is_pdf", True):
+            # Match the native path in process_file before convert_to_pdf
+            # silently reduces depth or changes transparent colors.
+            path = getattr(src_doc, "name", None)
+            suffix = Path(path).suffix.lower() if path else ""
+            if suffix == ".png" or (
+                suffix in {".tif", ".tiff"} and inspect_lossless_tiff(Path(path), page_index)[1] is not None
+            ):
+                return export_lossless_image_pdf(
+                    Path(path), page_index=page_index, widths_mm=widths_mm, height_mm=height_mm,
+                    bleed_mm=bleed_mm, overlap_mm=overlap_mm, overlap_mode=overlap_mode,
+                    base_name=base_name, outdir=outdir, fit_mode=fit_mode, overwrite=overwrite,
+                    cleanup_stale=cleanup_stale, cancel_check=cancel_check, verify_outputs=verify_outputs,
+                    log_cb=log_cb, output_plan=output_plan,
+                )
+            stream = getattr(src_doc, "stream", None)
+            if stream and stream[:8] == b"\x89PNG\r\n\x1a\n":
+                raise ValueError("Open the original PNG file by path to preserve its samples in Lossless PDF.")
+            if stream and stream[:4] in (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"):
+                raise ValueError("Open the original TIFF file by path to preserve its samples in Lossless PDF.")
+            working_doc = temporary_docs.enter_context(fitz.open("pdf", src_doc.convert_to_pdf()))
 
-    try:
         page = working_doc.load_page(page_index)
         src_rect = page.rect
-        source_ocg_states = _ocg_default_states(working_doc)
+        rotation = page.rotation
 
         bleed_eff = max(0.0, float(bleed_mm))
         panel_layout, target_w_mm, overlap_mm = compute_panel_layout(widths_mm, bleed_eff, overlap_mm, overlap_mode)
@@ -176,6 +401,10 @@ def export_artboards_vector_uniform(
             page_boxes=page_box_snapshot(page),
         )
 
+        working_doc, page_index = temporary_docs.enter_context(
+            printable_page(working_doc, page_index, unrotate=True)
+        )
+
         if fit_mode == "stretch":
             _export_artboards_vector_stretch_from_master(
                 src_doc=working_doc,
@@ -197,11 +426,15 @@ def export_artboards_vector_uniform(
                 cleanup_stale=cleanup_stale,
                 cancel_check=cancel_check,
                 verify_outputs=verify_outputs,
-                source_ocg_states=source_ocg_states,
+                rotation=rotation,
+                output_plan=output_plan,
             )
             return final_paths
 
-        with StagedOutputSet(final_paths, overwrite=overwrite, cleanup_stale=cleanup_stale) as outputs:
+        to_source = _to_source(src_rect, working_doc[page_index].rect, rotation)
+        with StagedOutputSet(
+            final_paths, overwrite=overwrite, cleanup_stale=cleanup_stale, plan=output_plan
+        ) as outputs:
             for idx, panel in enumerate(panel_layout):
                 if cancel_check and cancel_check():
                     raise ExportCancelled("Export cancelled.")
@@ -212,11 +445,14 @@ def export_artboards_vector_uniform(
                 w_t = x1_t - x0_t
                 h_t = target_h_pt
 
-                clip_src = fitz.Rect(
-                    src_rect.x0 + x0_t / sx,
-                    src_rect.y0,
-                    src_rect.x0 + x1_t / sx,
-                    src_rect.y0 + target_h_pt / sy,
+                clip_src = (
+                    fitz.Rect(
+                        src_rect.x0 + x0_t / sx,
+                        src_rect.y0,
+                        src_rect.x0 + x1_t / sx,
+                        src_rect.y0 + target_h_pt / sy,
+                    )
+                    * to_source
                 )
 
                 log_event(
@@ -234,21 +470,19 @@ def export_artboards_vector_uniform(
                 try:
                     out_page = out.new_page(width=w_t, height=h_t)
                     force_page_boxes(out_page)
-                    out_page.show_pdf_page(out_page.rect, working_doc, page_index, clip=clip_src, keep_proportion=True)
-                    _restore_ocg_default_states(out, source_ocg_states)
+                    out_page.show_pdf_page(
+                        out_page.rect, working_doc, page_index, clip=clip_src, rotate=-rotation, keep_proportion=True
+                    )
+                    _copy_render_context(working_doc, page_index, out)
                     out_name = final_paths[idx].name
                     out.save(outputs.stage_paths[idx])
                 finally:
                     out.close()
 
                 if verify_outputs:
-                    result = verify_pdf_output(outputs.stage_paths[idx], expected_size_pt=(w_t, h_t))
-                    if _pdf_clip_varies(working_doc, page_index, clip_src) and result.uniform:
-                        raise RuntimeError(
-                            f"Output verification failed for {out_name}: output is blank/uniform but source contains artwork."
-                        )
-                    if log_cb:
-                        log_cb(f"[VERIFY] {result.summary}")
+                    _verify_panel(
+                        outputs.stage_paths[idx], out_name, (w_t, h_t), working_doc[page_index], clip_src, log_cb, rotation
+                    )
 
                 if log_cb:
                     log_cb(
@@ -257,11 +491,8 @@ def export_artboards_vector_uniform(
                     )
             if cancel_check and cancel_check():
                 raise ExportCancelled("Export cancelled.")
-            outputs.commit()
+            outputs.commit(cancel_check=cancel_check)
         return final_paths
-    finally:
-        if converted_doc is not None:
-            converted_doc.close()
 
 
 def _export_artboards_vector_stretch_from_master(
@@ -284,7 +515,8 @@ def _export_artboards_vector_stretch_from_master(
     cleanup_stale: bool = False,
     cancel_check=None,
     verify_outputs: bool = True,
-    source_ocg_states: list[tuple[str, bool]] | None = None,
+    rotation: int = 0,
+    output_plan: OutputPlan | None = None,
 ) -> None:
     """
     Vector stretch pipeline:
@@ -300,7 +532,14 @@ def _export_artboards_vector_stretch_from_master(
     try:
         master_page = master.new_page(width=target_w_pt, height=target_h_pt)
         force_page_boxes(master_page)
-        master_page.show_pdf_page(master_page.rect, src_doc, page_index, clip=src_rect, keep_proportion=False)
+        master_page.show_pdf_page(master_page.rect, src_doc, page_index, rotate=-rotation, keep_proportion=False)
+        _copy_render_context(src_doc, page_index, master)
+        if verify_outputs:
+            # Compare with the prepared source, so a failed first placement
+            # cannot become the reference for every subsequent panel.
+            source_page = src_doc[page_index]
+            target = fitz.Rect(0, 0, target_w_pt, target_h_pt)
+            to_source = _to_source(target, source_page.rect, rotation)
 
         log_event(
             structured_logger,
@@ -312,7 +551,9 @@ def _export_artboards_vector_stretch_from_master(
             source_clip_pt=[src_rect.x0, src_rect.y0, src_rect.x1, src_rect.y1],
         )
 
-        with StagedOutputSet(final_paths, overwrite=overwrite, cleanup_stale=cleanup_stale) as outputs:
+        with StagedOutputSet(
+            final_paths, overwrite=overwrite, cleanup_stale=cleanup_stale, plan=output_plan
+        ) as outputs:
             for idx, panel in enumerate(panel_layout):
                 if cancel_check and cancel_check():
                     raise ExportCancelled("Export cancelled.")
@@ -340,20 +581,17 @@ def _export_artboards_vector_stretch_from_master(
                     out_page = out.new_page(width=w_t, height=h_t)
                     force_page_boxes(out_page)
                     out_page.show_pdf_page(out_page.rect, master, 0, clip=master_clip, keep_proportion=False)
-                    _restore_ocg_default_states(out, source_ocg_states or [])
+                    _copy_render_context(master, 0, out)
                     out_name = final_paths[idx].name
                     out.save(outputs.stage_paths[idx])
                 finally:
                     out.close()
 
                 if verify_outputs:
-                    result = verify_pdf_output(outputs.stage_paths[idx], expected_size_pt=(w_t, h_t))
-                    if _pdf_clip_varies(master, 0, master_clip) and result.uniform:
-                        raise RuntimeError(
-                            f"Output verification failed for {out_name}: output is blank/uniform but source contains artwork."
-                        )
-                    if log_cb:
-                        log_cb(f"[VERIFY] {result.summary}")
+                    _verify_panel(
+                        outputs.stage_paths[idx], out_name, (w_t, h_t), source_page,
+                        master_clip * to_source, log_cb, rotation,
+                    )
 
                 if log_cb:
                     log_cb(
@@ -362,6 +600,6 @@ def _export_artboards_vector_stretch_from_master(
                     )
             if cancel_check and cancel_check():
                 raise ExportCancelled("Export cancelled.")
-            outputs.commit()
+            outputs.commit(cancel_check=cancel_check)
     finally:
         master.close()

@@ -18,15 +18,15 @@ class ExportVisualAlignmentTests(unittest.TestCase):
             src = root / "stripes.pdf"
             make_color_stripe_pdf(src, width_mm=200, height_mm=100)
 
-            base_options = dict(
-                bleed_mm=0,
-                widths_mm=[80, 70, 50],
-                height_mm=120,
-                overlap_mm=0,
-                dpi=96,
-                export_fmt="pdf",
-                vector_fit_mode="stretch",
-            )
+            base_options = {
+                "bleed_mm": 0,
+                "widths_mm": [80, 70, 50],
+                "height_mm": 120,
+                "overlap_mm": 0,
+                "dpi": 96,
+                "export_fmt": "pdf",
+                "vector_fit_mode": "stretch",
+            }
             raster_options = ExportOptions(
                 **base_options,
                 output_root=root / "raster",

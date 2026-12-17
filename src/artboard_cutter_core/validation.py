@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass
 
+from .layout import check_panel_limit
 from .modes import is_pdf_preserve_mode
 from .profiles import validate_output_name
+from .units import mm_to_pt
 
 
 @dataclass(frozen=True)
@@ -25,6 +28,13 @@ def normalize_overlap_mode(mode: str) -> str:
     return "left" if value in {"left", "left_only", "left_overlap"} else "shared"
 
 
+def finite_target_size(widths_mm: list[float], height_mm: float, bleed_mm: float) -> bool:
+    """Reject subnormal dimensions and overflow even with finite input fields."""
+    if height_mm < sys.float_info.min or any(width < sys.float_info.min for width in widths_mm):
+        return False
+    return all(math.isfinite(mm_to_pt(size + 2 * bleed_mm)) for size in (sum(widths_mm), height_mm))
+
+
 def validate_export_values(
     *,
     output_name: str,
@@ -40,6 +50,7 @@ def validate_export_values(
     color_mode: str = "RGB",
 ) -> ValidatedExportValues:
     validate_output_name(output_name)
+    check_panel_limit(len(widths_mm))
     bleed = float(bleed_mm)
     widths = [float(width) for width in widths_mm]
     height = float(height_mm)
@@ -68,6 +79,8 @@ def validate_export_values(
         raise ValueError("Height must be greater than 0.")
     if overlap < 0:
         raise ValueError("Overlap must be 0 or greater.")
+    if not finite_target_size(widths, height, bleed):
+        raise ValueError("Artwork dimensions including bleed must be finite and large enough to represent.")
     if len(widths) > 1 and overlap >= min(widths):
         raise ValueError(
             f"Overlap ({overlap:g} mm) must be smaller than the narrowest panel ({min(widths):g} mm)."

@@ -1,28 +1,39 @@
-import unittest
-import tkinter as tk
+import logging
+import os
+import subprocess
 import tempfile
 import time
+import tkinter as tk
+import unittest
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
+
 from src.artboard_cutter_core.themes import THEME_NAMES, get_theme
-from tests.helpers import is_windows, make_grid_pdf
+from tests.helpers import is_windows, make_grid_pdf, require_tk_root
 
 
 class GuiSmokeTests(unittest.TestCase):
-    def _make_app_or_skip(self):
+    def setUp(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=data))
+
+    def _make_app_or_skip(self, **kwargs):
         from artboard_cutter_gui_advanced import App
 
         try:
-            app = App()
-            app.withdraw()
-            app.update_idletasks()
-            return app
-        except tk.TclError as exc:
-            self.skipTest(f"Tk unavailable for interactive GUI smoke tests: {exc}")
+            app = App(**kwargs)
+        except tk.TclError:
+            # A bad widget option can also raise TclError. Only skip if
+            # plain Tk fails to initialize independently of the application.
+            require_tk_root(self).destroy()
+            raise
+        app.withdraw()
+        app.update_idletasks()
+        return app
 
     def test_interactive_app_can_launch_and_close(self):
         app = self._make_app_or_skip()
@@ -44,7 +55,6 @@ class GuiSmokeTests(unittest.TestCase):
             app.destroy()
 
     def test_startup_job_argument_loads_saved_queue(self):
-        from artboard_cutter_gui_advanced import App
         from src.artboard_cutter_core.jobs import save_job
         from src.artboard_cutter_core.profiles import ArtworkProfile
 
@@ -65,15 +75,11 @@ class GuiSmokeTests(unittest.TestCase):
                 ],
             )
 
-            try:
-                with patch(
-                    "artboard_cutter_gui_advanced.default_recovery_job_path",
-                    return_value=root / "recovery.artboard-job.json",
-                ):
-                    app = App(startup_job=job)
-                    app.withdraw()
-            except tk.TclError as exc:
-                self.skipTest(f"Tk unavailable for interactive GUI smoke tests: {exc}")
+            with patch(
+                "artboard_cutter_gui_advanced.default_recovery_job_path",
+                return_value=root / "recovery.artboard-job.json",
+            ):
+                app = self._make_app_or_skip(startup_job=job)
             try:
                 deadline = time.monotonic() + 3
                 while not app._profiles and time.monotonic() < deadline:
@@ -123,6 +129,61 @@ class GuiSmokeTests(unittest.TestCase):
             self.assertEqual(app.bleed_var.get(), "12")
             self.assertEqual(app.overlap_var.get(), "24")
             self.assertEqual(app.dpi_var.get(), "300")
+        finally:
+            app.destroy()
+
+    def test_explicit_raster_pdf_preset_replaces_remembered_format(self):
+        from src.artboard_cutter_core.profiles import ArtworkProfile
+
+        app = self._make_app_or_skip()
+        try:
+            profile = ArtworkProfile(file_path="poster.pdf", panel_widths="200", height_mm="100")
+            iid = app.files_tree.insert("", "end")
+            app._profiles[iid] = profile
+            app._active_iid = iid
+            app._settings.presets = {"Proof": {"export_format": "PDF", "export_mode": "Raster"}}
+            app.preset_var.set("Proof")
+            for mode in ("Raster", "PDF Preserve"):
+                with self.subTest(mode=mode):
+                    app.format_var.set("TIFF")
+                    app.export_mode_var.set(mode)
+                    self.assertEqual(profile.raster_export_format, "TIFF")
+                    app.on_apply_preset()
+                    self.assertEqual(app.format_var.get(), "PDF")
+                    self.assertEqual(profile.export_format, "PDF")
+                    self.assertEqual(profile.raster_export_format, "PDF")
+                    self.assertFalse(profile.preserve_vectors)
+            app.format_var.set("JPG")
+            app.export_mode_var.set("PDF Preserve")
+            app.export_mode_var.set("Raster")
+            self.assertEqual(app.format_var.get(), "JPG")
+        finally:
+            app.destroy()
+
+    def test_bleed_stretch_appears_in_preview_and_confirmation(self):
+        from src.artboard_cutter_core.profiles import ArtworkProfile
+
+        app = self._make_app_or_skip()
+        try:
+            profile = ArtworkProfile(
+                file_path="proof.pdf", selected=True, original_width_mm=200, original_height_mm=100,
+                panel_widths="100 100", height_mm="100", bleed_mm="10", overlap_mm="20",
+            )
+            iid = app.files_tree.insert("", "end")
+            app._profiles[iid] = profile
+            app._active_iid = iid
+            with patch.object(app, "_load_preview_image"):
+                app._load_profile_into_settings(iid)
+            self.assertIn("X 110.0% / Y 120.0% - ASPECT STRETCH", app.preview_var.get())
+            with patch("artboard_cutter_gui_advanced.messagebox.askyesno", return_value=False) as confirm:
+                app.on_start()
+                self.assertEqual(confirm.call_args.args[0], "Non-uniform artwork stretch")
+                self.assertIn("X 110.0% / Y 120.0%", confirm.call_args.args[1])
+            self.assertFalse(app._export_running)
+            app.widths_var.set("90 90")
+            app.height_var.set("80")
+            self.assertIn("X 100.0% / Y 100.0%", app.preview_var.get())
+            self.assertNotIn("ASPECT STRETCH", app.preview_var.get())
         finally:
             app.destroy()
 
@@ -198,6 +259,19 @@ class GuiSmokeTests(unittest.TestCase):
             app.destroy()
 
     def test_gui_batch_exports_every_tiff_panel(self):
+        # File handlers are process-wide. When this is the first export in
+        # a test process, Windows keeps the temporary log directory locked.
+        def close_local_logs():
+            for name in ("export", "vector_export"):
+                logger = logging.getLogger(f"artboard_cutter.{name}")
+                for handler in logger.handlers[:]:
+                    if isinstance(handler, logging.FileHandler) and Path(handler.baseFilename).is_relative_to(
+                        os.environ["LOCALAPPDATA"]
+                    ):
+                        logger.removeHandler(handler)
+                        handler.close()
+
+        self.addCleanup(close_local_logs)
         app = self._make_app_or_skip()
         with tempfile.TemporaryDirectory() as td:
             try:
@@ -259,11 +333,14 @@ class GuiSmokeTests(unittest.TestCase):
         try:
             try:
                 from PIL import ImageChops, ImageGrab
-            except Exception as exc:
+            except ImportError as exc:
                 self.skipTest(f"Pillow ImageGrab unavailable for preview screenshots: {exc}")
 
             app.deiconify()
             app.geometry("1200x850")
+            # Process the window manager's first resize before capturing
+            # the responsive canvas. Idle tasks alone can leave it at 1x1.
+            app.update()
             app.widths_var.set("100 100")
             app.height_var.set("120")
             app.bleed_var.set("10")
@@ -287,9 +364,10 @@ class GuiSmokeTests(unittest.TestCase):
                     app.preview_canvas.winfo_rooty() + app.preview_canvas.winfo_height(),
                 )
                 try:
-                    image = ImageGrab.grab(bbox=bbox).convert("RGB")
-                except Exception as exc:
+                    captured = ImageGrab.grab(bbox=bbox)
+                except (OSError, subprocess.CalledProcessError) as exc:
                     self.skipTest(f"Preview screenshot capture unavailable: {exc}")
+                image = captured.convert("RGB")
                 extrema = image.getextrema()
                 if not any(lo != hi for lo, hi in extrema):
                     self.skipTest("Desktop screenshot capture returned a uniform frame.")
@@ -322,7 +400,7 @@ class GuiSmokeTests(unittest.TestCase):
                 initial = float(app.tk.call("tk", "scaling"))
                 app.tk.call("tk", "scaling", 1.5)
                 adjusted = float(app.tk.call("tk", "scaling"))
-            except Exception as exc:
+            except tk.TclError as exc:
                 self.skipTest(f"Tk scaling command unavailable: {exc}")
             self.assertGreater(initial, 0.0)
             self.assertGreater(adjusted, 0.0)

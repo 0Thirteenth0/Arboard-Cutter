@@ -4,17 +4,26 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image, ImageCms
+
 try:
     import pymupdf as fitz
 except ImportError:
     import fitz  # type: ignore
 
+from src.artboard_cutter_core.errors import ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.pdf_io import _TiffDocument
-from src.artboard_cutter_core.preflight import combined_disk_space_warning, estimate_export_job
+from src.artboard_cutter_core.preflight import (
+    combined_disk_space_warning,
+    estimate_export_job,
+)
 from src.artboard_cutter_core.raster_export import should_use_bigtiff, tiff_band_rows
 from src.artboard_cutter_core.validation import validate_export_values
-from src.artboard_cutter_core.verification import VerificationResult, verify_raster_output
+from src.artboard_cutter_core.verification import (
+    PdfImageSpec,
+    VerificationResult,
+    verify_raster_output,
+)
 from tests.helpers import make_grid_pdf
 
 
@@ -135,20 +144,14 @@ class ExportImprovementTests(unittest.TestCase):
             source = root / "grid.pdf"
             make_grid_pdf(source, width_mm=100, height_mm=100)
             fake_result = VerificationResult(root / "stage.pdf", None, None, None, "PDF", True)
-            with patch("src.artboard_cutter_core.vector_export.verify_pdf_output", return_value=fake_result):
-                with self.assertRaisesRegex(Exception, "blank/uniform"):
-                    process_file(
-                        source,
-                        ExportOptions(
-                            0,
-                            [100],
-                            100,
-                            0,
-                            72,
-                            root / "out",
-                            preserve_vectors=True,
-                        ),
-                    )
+            with (
+                patch("src.artboard_cutter_core.vector_export.verify_pdf_output", return_value=fake_result),
+                self.assertRaisesRegex(ExportError, "blank/uniform"),
+            ):
+                process_file(
+                    source,
+                    ExportOptions(0, [100], 100, 0, 72, root / "out", preserve_vectors=True),
+                )
 
     def test_tiff_preflight_retains_requested_dpi_and_flags_large_jobs(self):
         estimate = estimate_export_job(
@@ -165,6 +168,40 @@ class ExportImprovementTests(unittest.TestCase):
         self.assertEqual(estimate.effective_dpi, 300)
         self.assertTrue(estimate.uses_streaming_tiff)
         self.assertTrue(estimate.warnings)
+
+    def test_raster_pdf_estimate_covers_uncompressed_pixels_and_overhead(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "panel.pdf"
+            make_grid_pdf(source, width_mm=254, height_mm=127)
+            for mode in ("RGB", "CMYK"):
+                with self.subTest(mode=mode):
+                    settings = {
+                        "widths_mm": [254], "height_mm": 127, "bleed_mm": 0, "overlap_mm": 0,
+                        "overlap_mode": "Shared", "dpi": 150, "color_mode": mode, "preserve_vectors": False,
+                    }
+                    estimate = estimate_export_job(**settings, export_format="PDF")
+                    result = process_file(source, ExportOptions(**settings, output_root=Path(td) / mode))
+                    actual = result.output_paths[0].stat().st_size
+                    self.assertGreaterEqual(estimate.estimated_disk_bytes, actual)
+                    self.assertLess(estimate.estimated_disk_bytes, actual * 1.1)
+                    profiled = estimate_export_job(**settings, export_format="PDF", icc_size_bytes=600_000)
+                    self.assertEqual(profiled.estimated_disk_bytes, estimate.estimated_disk_bytes + 600_000)
+
+    def test_preflight_budgets_for_premultiplied_alternate_and_temporary_files(self):
+        settings = {
+            "widths_mm": [128, 128], "height_mm": 256, "bleed_mm": 0,
+            "overlap_mm": 2, "overlap_mode": "shared", "dpi": None, "color_mode": "RGB",
+            "export_format": "PDF", "preserve_vectors": True, "source_size_bytes": 1024,
+        }
+        estimate = estimate_export_job(**settings, tiff_image=PdfImageSpec(256, 256, 3, 16, None, "associated"))
+        # Budget for both images in each panel, plus a single panel's
+        # overlapping output and spools during finalization.
+        panel_bytes = 129 * 256 * 4 * 2
+        self.assertGreaterEqual(estimate.estimated_disk_bytes, 5 * panel_bytes)
+        self.assertLess(estimate.estimated_disk_bytes, 6 * panel_bytes)
+        straight = estimate_export_job(**settings, tiff_image=PdfImageSpec(256, 256, 3, 16, None, "straight"))
+        self.assertGreaterEqual(straight.estimated_disk_bytes, 2 * panel_bytes + 129 * 256 * 2)
+        self.assertLess(straight.estimated_disk_bytes, estimate.estimated_disk_bytes)
 
     def test_pdf_preserve_preflight_estimates_panel_output_size(self):
         estimate = estimate_export_job(
@@ -211,18 +248,18 @@ class ExportImprovementTests(unittest.TestCase):
         self.assertIn("Combined batch", combined_disk_space_warning(estimates) or "")
 
     def test_non_finite_export_numbers_are_rejected(self):
-        common = dict(
-            output_name="test",
-            bleed_mm=0,
-            widths_mm=[100],
-            height_mm=100,
-            overlap_mm=0,
-            overlap_mode="Shared",
-            dpi=150,
-            export_format="PDF",
-            preserve_vectors=False,
-            color_mode="RGB",
-        )
+        common = {
+            "output_name": "test",
+            "bleed_mm": 0,
+            "widths_mm": [100],
+            "height_mm": 100,
+            "overlap_mm": 0,
+            "overlap_mode": "Shared",
+            "dpi": 150,
+            "export_format": "PDF",
+            "preserve_vectors": False,
+            "color_mode": "RGB",
+        }
         cases = {
             "bleed": {"bleed_mm": float("nan")},
             "width": {"widths_mm": [float("nan")]},

@@ -4,7 +4,6 @@ import os
 import sys
 from pathlib import Path
 
-
 bundle_root = Path(sys._MEIPASS)
 tcl_library = bundle_root / "_tcl_data"
 tk_library = bundle_root / "_tk_data"

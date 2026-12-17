@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
 from .concurrency import PDF_OPERATION_LOCK
 from .illustrator_integration import get_illustrator_artboard_names
+from .layout import parse_widths_list
 from .modes import is_pdf_preserve_mode, normalize_export_mode
 from .pdf_io import open_pdf_robust
+from .source_state import SourcePage, check_source, merge_revision, source_revision
 from .units import fmt_mm
 
 INVALID_OUTPUT_NAME_CHARS = set('<>:"/\\|?*')
@@ -48,6 +51,29 @@ class ArtworkProfile:
     output_status: str = "Ready"
     validation_state: str = "pending"
     selected: bool = False
+    source_revision: str = ""
+    source_changed: bool = False
+
+    def refresh_source(self, page: SourcePage) -> bool:
+        """Refresh the reference size without changing requested panel sizes."""
+        self.source_revision, revision_changed = merge_revision(self.source_revision, page.revision)
+        changed = (
+            revision_changed
+            or self.source_page_count != page.page_count
+            or (self.original_width_mm is not None and abs(self.original_width_mm - page.width_mm) > 0.001)
+            or (self.original_height_mm is not None and abs(self.original_height_mm - page.height_mm) > 0.001)
+        )
+        self.original_width_mm, self.original_height_mm = page.width_mm, page.height_mm
+        self.source_page_count = page.page_count
+        if changed:
+            self.source_changed = True
+            self.mark_edited()
+        return changed
+
+    def mark_edited(self) -> None:
+        self.validation_state = "pending"
+        if self.output_status == "Done":
+            self.output_status = "Ready"
 
     @property
     def file_name(self) -> str:
@@ -66,15 +92,26 @@ class ArtworkProfile:
         return f"{fmt_mm(self.original_width_mm)} x {fmt_mm(self.original_height_mm)} mm"
 
     def current_size_label(self) -> str:
-        width = self.panel_widths.strip() or "-"
-        height = self.height_mm.strip() or "-"
-        return f"{width} x {height} mm"
+        """Show the assembled content size. The inspector keeps the panel list."""
+        try:
+            widths = parse_widths_list(self.panel_widths)
+            height = float(self.height_mm)
+        except ValueError:
+            return "-"
+        width = sum(widths)
+        if not widths or any(w <= 0 for w in widths) or not math.isfinite(width):
+            return "-"
+        if height <= 0 or not math.isfinite(height):
+            return "-"
+        return f"{fmt_mm(width)} x {fmt_mm(height)} mm"
 
     def reset_size_to_original(self) -> bool:
         if self.original_width_mm is None or self.original_height_mm is None:
             return False
-        self.panel_widths = fmt_mm(self.original_width_mm)
-        self.height_mm = fmt_mm(self.original_height_mm)
+        width, height = fmt_mm(self.original_width_mm), fmt_mm(self.original_height_mm)
+        if (self.panel_widths, self.height_mm) != (width, height):
+            self.mark_edited()
+        self.panel_widths, self.height_mm = width, height
         self.validation_state = "pending"
         return True
 
@@ -158,9 +195,11 @@ def create_artwork_profiles(
     artboard_names: list[str] | None = None,
     use_illustrator_names: bool = False,
 ) -> list[ArtworkProfile]:
+    revision = source_revision(Path(file_path))
     with PDF_OPERATION_LOCK:
         return _create_artwork_profiles_locked(
             file_path,
+            revision=revision,
             bleed_mm=bleed_mm,
             overlap_mm=overlap_mm,
             overlap_mode=overlap_mode,
@@ -179,6 +218,7 @@ def create_artwork_profiles(
 def _create_artwork_profiles_locked(
     file_path: Path,
     *,
+    revision: str,
     bleed_mm: str = "0",
     overlap_mm: str = "0",
     overlap_mode: str = "Shared",
@@ -212,6 +252,7 @@ def _create_artwork_profiles_locked(
             rect = page.rect
             profile = ArtworkProfile(
                 file_path=str(path),
+                source_revision=revision,
                 output_name=output_names[page_index],
                 source_page_index=page_index,
                 source_page_count=page_count,
@@ -235,4 +276,5 @@ def _create_artwork_profiles_locked(
             profiles.append(profile)
     finally:
         doc.close()
+    check_source(path, revision, check_content=False)
     return profiles

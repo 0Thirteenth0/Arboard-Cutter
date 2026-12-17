@@ -31,5 +31,5 @@ def preview_render_scale(max_dimension_pt: float, max_pixels: int = 1600, max_sc
 
 def fmt_mm(v: float) -> str:
     if abs(v - round(v)) < 1e-6:
-        return str(int(round(v)))
+        return str(round(v))
     return f"{v:.3f}".rstrip("0").rstrip(".")

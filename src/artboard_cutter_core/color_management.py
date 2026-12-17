@@ -6,7 +6,6 @@ from pathlib import Path
 
 from PIL import Image, ImageCms
 
-
 ICC_MODES = ("Off", "Convert", "Embed only")
 RENDERING_INTENTS = (
     "Perceptual",
@@ -23,13 +22,6 @@ _INTENT_VALUES = {
 }
 
 
-@dataclass(frozen=True)
-class EmbeddedProfileInfo:
-    data: bytes
-    name: str
-    color_space: str
-
-
 @dataclass
 class PreparedColorManagement:
     mode: str
@@ -38,14 +30,19 @@ class PreparedColorManagement:
     profile_name: str = ""
     input_profile_name: str = "sRGB working space"
     transform: object | None = None
+    input_mode: str = "RGB"
+
+    @property
+    def render_mode(self) -> str:
+        return self.input_mode if self.transform is not None else self.output_mode
 
     def apply(self, image: Image.Image) -> Image.Image:
         if self.transform is None:
             if image.mode != self.output_mode:
                 return image.convert(self.output_mode)
             return image
-        if image.mode != "RGB":
-            image = image.convert("RGB")
+        if image.mode != self.input_mode:
+            raise ValueError(f"Expected {self.input_mode} samples for the ICC transform, got {image.mode}.")
         return ImageCms.applyTransform(image, self.transform)
 
 
@@ -71,53 +68,49 @@ def _profile_details(profile) -> tuple[str, str]:
     color_space = str(getattr(cms_profile, "xcolor_space", "")).strip().upper()
     try:
         name = ImageCms.getProfileName(profile).strip()
-    except Exception:
+    except ImageCms.PyCMSError:
         name = "ICC profile"
     return name, color_space
 
 
-def detect_embedded_icc(source_path: Path) -> EmbeddedProfileInfo | None:
-    if Path(source_path).suffix.lower() not in {".jpg", ".jpeg", ".png", ".tif", ".tiff"}:
-        return None
+def read_output_profile(output_profile_path: str, output_mode: str, *, icc_profile_bytes: bytes | None = None):
+    """Read and validate an output profile or open an immutable preflight snapshot."""
+    profile_path = Path(output_profile_path).expanduser()
+    if icc_profile_bytes is None and (not output_profile_path.strip() or not profile_path.is_file()):
+        raise ValueError("Choose a valid output ICC profile, or set ICC Handling to Off.")
     try:
-        with Image.open(source_path) as image:
-            data = image.info.get("icc_profile")
-        if not data:
-            return None
-        profile = ImageCms.ImageCmsProfile(BytesIO(bytes(data)))
-        name, color_space = _profile_details(profile)
-        return EmbeddedProfileInfo(bytes(data), name, color_space)
-    except Exception:
-        return None
+        data = profile_path.read_bytes() if icc_profile_bytes is None else icc_profile_bytes
+        profile = ImageCms.ImageCmsProfile(BytesIO(data))
+    except Exception as exc:
+        raise ValueError(f"Could not open output ICC profile: {profile_path}") from exc
+    name, space = _profile_details(profile)
+    if space != output_mode:
+        raise ValueError(
+            f"The selected ICC profile is {space or 'an unknown color space'}, "
+            f"but Color Mode is {output_mode}."
+        )
+    return data, profile, name
 
 
 def prepare_color_management(
     *,
-    source_path: Path,
+    raw_rgb_icc: bytes | None = None,
+    raw_cmyk_icc: bytes | None = None,
+    raw_gray_icc: bytes | None = None,
     color_mode: str,
     icc_mode: str,
     output_profile_path: str,
     rendering_intent: str,
+    icc_profile_bytes: bytes | None = None,
 ) -> PreparedColorManagement:
     mode = normalize_icc_mode(icc_mode)
     output_mode = "CMYK" if str(color_mode).upper() == "CMYK" else "RGB"
     if mode == "Off":
         return PreparedColorManagement(mode=mode, output_mode=output_mode)
 
-    profile_path = Path(output_profile_path).expanduser()
-    if not output_profile_path.strip() or not profile_path.is_file():
-        raise ValueError("Choose a valid output ICC profile, or set ICC Handling to Off.")
-    try:
-        output_profile = ImageCms.getOpenProfile(str(profile_path))
-        output_bytes = profile_path.read_bytes()
-    except Exception as exc:
-        raise ValueError(f"Could not open output ICC profile: {profile_path}") from exc
-    output_name, output_space = _profile_details(output_profile)
-    if output_space != output_mode:
-        raise ValueError(
-            f"The selected ICC profile is {output_space or 'an unknown color space'}, "
-            f"but Color Mode is {output_mode}."
-        )
+    output_bytes, output_profile, output_name = read_output_profile(
+        output_profile_path, output_mode, icc_profile_bytes=icc_profile_bytes
+    )
 
     prepared = PreparedColorManagement(
         mode=mode,
@@ -127,16 +120,42 @@ def prepare_color_management(
     )
     if mode == "Embed only":
         return prepared
+    return _prepare_transform(prepared, output_profile, raw_rgb_icc, raw_cmyk_icc, raw_gray_icc, rendering_intent)
 
-    embedded = detect_embedded_icc(source_path)
-    input_profile = None
-    if embedded and embedded.color_space == "RGB":
+
+def prepare_display_transform(
+    raw_rgb_icc: bytes | None, raw_cmyk_icc: bytes | None, raw_gray_icc: bytes | None = None,
+) -> PreparedColorManagement:
+    """Render native profiled TIFF samples in the same RGB working space as preview."""
+    return _prepare_transform(
+        PreparedColorManagement(mode="Off", output_mode="RGB", profile_name="sRGB"),
+        ImageCms.createProfile("sRGB"), raw_rgb_icc, raw_cmyk_icc, raw_gray_icc, "Perceptual",
+    )
+
+
+def _prepare_transform(
+    prepared: PreparedColorManagement, output_profile, raw_rgb_icc, raw_cmyk_icc, raw_gray_icc, rendering_intent,
+) -> PreparedColorManagement:
+
+    # MuPDF has already applied profiles when rendering to csRGB. For the
+    # native TIFF reader, request samples in the embedded profile's own space.
+    source_icc = raw_rgb_icc
+    if raw_cmyk_icc is not None:
+        source_icc = raw_cmyk_icc
+        prepared.input_mode = "CMYK"
+    elif raw_gray_icc is not None:
+        source_icc = raw_gray_icc
+        prepared.input_mode = "L"
+    if source_icc is not None:
         try:
-            input_profile = ImageCms.ImageCmsProfile(BytesIO(embedded.data))
-            prepared.input_profile_name = embedded.name
-        except Exception:
-            input_profile = None
-    if input_profile is None:
+            input_profile = ImageCms.ImageCmsProfile(BytesIO(source_icc))
+            prepared.input_profile_name, input_space = _profile_details(input_profile)
+        except Exception as exc:
+            raise ValueError("Could not read the embedded image color profile.") from exc
+        source_space = "GRAY" if prepared.input_mode == "L" else prepared.input_mode
+        if input_space != source_space:
+            raise ValueError(f"The embedded image profile does not match its {source_space} samples.")
+    else:
         input_profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
 
     intent_name = normalize_rendering_intent(rendering_intent)
@@ -144,12 +163,12 @@ def prepare_color_management(
         prepared.transform = ImageCms.buildTransformFromOpenProfiles(
             input_profile,
             output_profile,
-            "RGB",
-            output_mode,
+            prepared.input_mode,
+            prepared.output_mode,
             renderingIntent=_INTENT_VALUES[intent_name],
         )
     except Exception as exc:
         raise ValueError(
-            f"Could not build the ICC conversion from {prepared.input_profile_name} to {output_name}."
+            f"Could not build the ICC conversion from {prepared.input_profile_name} to {prepared.profile_name}."
         ) from exc
     return prepared

@@ -3,7 +3,14 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = []
 binaries = []
-hiddenimports = []
+# tifffile and imagecodecs load these codecs by name according to the
+# compression tags on each page. Static import analysis misses those paths.
+hiddenimports = [
+    'imagecodecs._shared_cython', 'imagecodecs._imcd', 'imagecodecs._png',
+    'imagecodecs._zlib', 'imagecodecs._deflate', 'imagecodecs._lzma', 'imagecodecs._zstd',
+    'imagecodecs._jpeg8', 'imagecodecs._jpeg2k', 'imagecodecs._jpegxl',
+    'imagecodecs._jpegxr', 'imagecodecs._lerc', 'imagecodecs._webp',
+]
 datas += [('assets/artboard_cutter.ico', 'assets')]
 datas += [('assets/icons', 'assets/icons')]
 datas += [('LICENSE', '.'), ('NOTICE', '.'), ('THIRD_PARTY_NOTICES.md', '.')]
@@ -12,9 +19,7 @@ tmp_ret = collect_all('pymupdf')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('PIL')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('tkinterdnd2')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-hiddenimports += ['imagecodecs._shared_cython', 'imagecodecs._imcd', 'imagecodecs._zlib']
+# PyInstaller's tkinterdnd2 hook selects the Windows x64 DLL and Tcl scripts.
 
 
 a = Analysis(

@@ -2,11 +2,18 @@
 #include "version.iss"
 #define MyAppPublisher "Artboard Cutter"
 #define MyAppExeName "ArtboardCutter.exe"
+#ifndef AppExePath
+  #define AppExePath "..\dist\" + MyAppExeName
+#endif
 
 [Setup]
 AppId={{A75D242E-FE4F-4F65-A90D-12F43A7EA644}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoTextVersion={#MyAppVersion}
+VersionInfoProductVersion={#MyAppVersion}.0
+VersionInfoProductTextVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\Artboard Cutter
 DefaultGroupName={#MyAppName}
@@ -23,12 +30,18 @@ PrivilegesRequired=admin
 UninstallDisplayIcon={app}\{#MyAppExeName}
 ChangesAssociations=yes
 LicenseFile=..\LICENSE
-AppPublisherURL=https://github.com/0Thirteenth0/Arboard
-AppSupportURL=https://github.com/0Thirteenth0/Arboard/issues
-AppUpdatesURL=https://github.com/0Thirteenth0/Arboard/releases/latest
+AppPublisherURL=https://github.com/0Thirteenth0/Arboard-Cutter
+AppSupportURL=https://github.com/0Thirteenth0/Arboard-Cutter/issues
+AppUpdatesURL=https://github.com/0Thirteenth0/Arboard-Cutter/releases/latest
+
+[InstallDelete]
+; The 1.2.4 installer used a version-specific path. Keep any unrelated files.
+Type: files; Name: "{app}\licenses\Pillow\pillow-12.3.0.dist-info\licenses\LICENSE"
+Type: dirifempty; Name: "{app}\licenses\Pillow\pillow-12.3.0.dist-info\licenses"
+Type: dirifempty; Name: "{app}\licenses\Pillow\pillow-12.3.0.dist-info"
 
 [Files]
-Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#AppExePath}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -42,7 +55,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"
 
 [Registry]
-Root: HKA; Subkey: "Software\Classes\.artboard-job"; ValueType: string; ValueName: ""; ValueData: "ArtboardCutter.Job"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.artboard-job"; ValueType: string; ValueName: ""; ValueData: "ArtboardCutter.Job"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\Classes\ArtboardCutter.Job"; ValueType: string; ValueName: ""; ValueData: "Artboard Cutter Job"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\ArtboardCutter.Job\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
 Root: HKA; Subkey: "Software\Classes\ArtboardCutter.Job\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""

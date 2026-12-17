@@ -1,13 +1,18 @@
 import os
-import unittest
 import tempfile
+import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
 from src.artboard_cutter_core.pdf_io import open_pdf_robust
-from src.artboard_cutter_core.profiles import ArtworkProfile, create_artwork_profiles, sanitize_output_name, validate_output_name
+from src.artboard_cutter_core.profiles import (
+    ArtworkProfile,
+    create_artwork_profiles,
+    sanitize_output_name,
+    validate_output_name,
+)
 from tests.helpers import make_multipage_pdf
 
 
@@ -125,13 +130,11 @@ class ArtworkProfileTests(unittest.TestCase):
     def test_output_name_validation(self):
         self.assertEqual(validate_output_name(" Edited "), "Edited")
         for name in ["", "bad/name", "bad:name", "."]:
-            with self.subTest(name=name):
-                with self.assertRaises(ValueError):
-                    validate_output_name(name)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                validate_output_name(name)
         for name in ["CON", "nul.txt", "Panel.", "COM1"]:
-            with self.subTest(name=name):
-                with self.assertRaises(ValueError):
-                    validate_output_name(name)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                validate_output_name(name)
 
     def test_import_can_use_illustrator_artboard_names(self):
         with tempfile.TemporaryDirectory() as td:

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import math
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
-import shutil
 
 from .layout import compute_panel_layout
-from .raster_export import choose_safe_raster_dpi
-from .units import estimate_pixels, mm_to_pt
+from .raster_export import MAX_JPEG_DIMENSION, choose_safe_raster_dpi, render_dimensions
+from .units import mm_to_pt
+from .verification import PdfImageSpec
 
 
 @dataclass(frozen=True)
@@ -21,6 +23,7 @@ class ExportEstimate:
     uses_bigtiff: bool
     free_disk_bytes: int | None
     warnings: tuple[str, ...]
+    typical_jpeg_bytes: int | None = None
 
     def summary_lines(self) -> list[str]:
         lines = [f"Panels: {self.panel_count}"]
@@ -31,7 +34,11 @@ class ExportEstimate:
             lines.append(f"DPI: {dpi_text}")
             lines.append(f"Largest panel: {self.largest_panel_pixels / 1e6:.1f} MP")
             lines.append(f"Raw image data: {format_bytes(self.estimated_raw_bytes)}")
-            lines.append(f"Estimated output space: {format_bytes(self.estimated_disk_bytes)}")
+            if self.typical_jpeg_bytes is not None:
+                lines.append(f"Typical JPEG size: {format_bytes(self.typical_jpeg_bytes)}")
+                lines.append(f"Space allowance for detailed JPEGs: {format_bytes(self.estimated_disk_bytes)}")
+            else:
+                lines.append(f"Estimated output space: {format_bytes(self.estimated_disk_bytes)}")
         elif self.estimated_disk_bytes:
             lines.append(f"Estimated output space: {format_bytes(self.estimated_disk_bytes)}")
         if self.uses_streaming_tiff:
@@ -79,23 +86,49 @@ def estimate_export_job(
     preserve_vectors: bool,
     output_root: Path | None = None,
     source_size_bytes: int | None = None,
+    icc_size_bytes: int = 0,
+    tiff_image: PdfImageSpec | None = None,
 ) -> ExportEstimate:
-    layout, _, _ = compute_panel_layout(widths_mm, bleed_mm, overlap_mm, overlap_mode)
+    layout, full_width, _ = compute_panel_layout(widths_mm, bleed_mm, overlap_mm, overlap_mode)
     free = None
+    warnings = []
     if output_root is not None:
         try:
             free = shutil.disk_usage(output_root).free
-        except Exception:
-            pass
+        except OSError as exc:
+            warnings.append(f"Could not check available disk space for {output_root}: {exc}")
     if preserve_vectors:
-        warnings = []
-        if source_size_bytes is None:
+        if layout and round(max(height_mm + 2 * bleed_mm, *(p.outer_width for p in layout)), 8) > 5080:
+            warnings.append(
+                "A panel exceeds 5,080 mm including bleed or overlap. Some printers limit PDF page size. "
+                "Split wide artwork into more panels or confirm the full size with your printer."
+            )
+        if source_size_bytes is None and not tiff_image:
             disk = 0
             warnings.append("Lossless PDF output size could not be estimated from the source file.")
         else:
             # Each single-panel PDF may import the source page resources. This
             # intentionally favors a conservative estimate for disk safety.
-            disk = int(max(0, source_size_bytes) * max(1, len(layout)) * 1.1)
+            disk = int(max(0, source_size_bytes or 0) * max(1, len(layout)) * 1.1)
+        if tiff_image and layout:
+            # A highly compressed original may expand greatly under Flate.
+            # Include duplicated seam pixels and an ICC stream per panel.
+            sample_bytes = tiff_image.bits // 8
+            channels = tiff_image.components + int(tiff_image.alpha is not None)
+            panel_pixels = [
+                (math.ceil(p.outer_right / full_width * tiff_image.width)
+                 - math.floor(p.outer_left / full_width * tiff_image.width))
+                * tiff_image.height for p in layout
+            ]
+            copies = 2 if tiff_image.needs_straight_copy else 1
+            output = sum(panel_pixels) * channels * sample_bytes * copies
+            # Original colors and one mask can spill while the current
+            # panel is being finalized. Straight alpha spools only its mask.
+            spill_channels = channels if copies == 2 else int(tiff_image.alpha is not None)
+            spill = max(panel_pixels) * sample_bytes * spill_channels
+            icc = max(tiff_image.icc_size_bytes, len(tiff_image.icc_profile or b""))
+            overhead = len(layout) * (8192 + icc + (3 * tiff_image.height if copies == 2 else 0))
+            disk = math.ceil((output + spill + overhead) * 1.1)
         if free is not None and disk * 1.2 > free:
             warnings.append("Estimated output may exceed available disk space.")
         return ExportEstimate(len(layout), None, None, 0, 0, disk, False, False, free, tuple(warnings))
@@ -103,21 +136,39 @@ def estimate_export_job(
     requested = int(dpi or 0)
     height_pt = mm_to_pt(height_mm + 2 * bleed_mm)
     sizes = [(mm_to_pt(panel.outer_width), height_pt) for panel in layout]
-    streaming = export_format.lower() in {"tif", "tiff"}
-    effective = requested if streaming else choose_safe_raster_dpi(sizes, requested, color_mode)[0]
+    fmt = export_format.lower()
+    streaming = fmt in {"tif", "tiff"}
+    effective = requested if streaming else choose_safe_raster_dpi(sizes, requested, color_mode, fmt)[0]
     components = 4 if str(color_mode).upper() == "CMYK" else 3
-    pixel_counts = [int(estimate_pixels(width, height_pt, effective)) for width, _height in sizes]
+    grids = [render_dimensions(w, h, effective) for w, h in sizes]
+    pixel_counts = [w * h for w, h in grids]
     largest = max(pixel_counts, default=0)
     raw = sum(pixel_counts) * components
-    fmt = export_format.lower()
-    disk_factor = 1.05 if fmt in {"tif", "tiff"} else (0.35 if fmt in {"jpg", "jpeg"} else 0.7)
-    disk = int(raw * disk_factor)
+    typical_jpeg = None
+    if fmt == "pdf":
+        # The PDF writer inserts an uncompressed pixmap, plus page objects
+        # and the renderer's built-in RGB or CMYK profile.
+        disk = raw + len(layout) * (256 * 1024 if components == 4 else 16 * 1024)
+    elif streaming:
+        disk = int(raw * 1.05)
+    else:
+        # Quality 95 with 4:4:4 sampling can approach or exceed raw size on
+        # detailed inputs, especially if the optimized encoder has to retry.
+        # Allow 25% over the padded 8x8 blocks plus a header per panel.
+        padded = sum(((w + 7) // 8) * ((h + 7) // 8) * 64 for w, h in grids)
+        disk = padded * components * 5 // 4 + len(layout) * 4096
+        typical_jpeg = int(raw * 0.35) + len(layout) * (icc_size_bytes + 1024)
+    disk += len(layout) * icc_size_bytes
     bigtiff = streaming and any(pixels * components >= 3_800_000_000 for pixels in pixel_counts)
-    warnings = []
     if effective != requested:
-        warnings.append(f"DPI will be reduced to {effective} for memory safety.")
+        reason = "memory safety"
+        if fmt in {"jpg", "jpeg"}:
+            reason += f" and the JPEG limit of {MAX_JPEG_DIMENSION:,} pixels per axis"
+        warnings.append(f"DPI will be reduced to {effective} for {reason}.")
     if free is not None and disk * 1.2 > free:
         warnings.append("Estimated output may exceed available disk space.")
     if raw > 2_000_000_000:
         warnings.append("This is a very large raster job and may take substantial time.")
-    return ExportEstimate(len(layout), requested, effective, largest, raw, disk, streaming, bigtiff, free, tuple(warnings))
+    return ExportEstimate(
+        len(layout), requested, effective, largest, raw, disk, streaming, bigtiff, free, tuple(warnings), typical_jpeg,
+    )

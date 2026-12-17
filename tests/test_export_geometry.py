@@ -7,15 +7,18 @@ try:
     import pymupdf as fitz
 except ImportError:
     import fitz  # type: ignore
-from PIL import Image, ImageCms
 import numpy as np
 import tifffile
+from PIL import Image, ImageCms
 
-from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.errors import ExportCancelled, ExportError
+from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.output_io import OutputConflictError, StagedOutputSet
 from src.artboard_cutter_core.pdf_io import _TiffDocument
-from src.artboard_cutter_core.raster_export import MAX_RENDER_BYTES, choose_safe_raster_dpi
+from src.artboard_cutter_core.raster_export import (
+    MAX_RENDER_BYTES,
+    choose_safe_raster_dpi,
+)
 from src.artboard_cutter_core.units import pt_to_mm
 from tests.helpers import (
     make_grid_pdf,

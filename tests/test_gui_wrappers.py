@@ -7,8 +7,7 @@ try:
 except ImportError:
     import fitz  # type: ignore
 
-from artboard_cutter_gui_advanced import process_file
-from artboard_cutter_gui_advanced import App
+from artboard_cutter_gui_advanced import App, process_file
 from src.artboard_cutter_core.profiles import ArtworkProfile
 from src.artboard_cutter_core.units import pt_to_mm
 from tests.helpers import make_grid_pdf

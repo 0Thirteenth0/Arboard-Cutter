@@ -16,7 +16,7 @@ Observed skip reason:
 
 ```text
 Tk unavailable for interactive GUI smoke tests: Can't find a usable init.tcl in the following directories:
-    {C:\Users\jiahu\AppData\Local\Programs\Python\Python313\tcl\tcl8.6}
+    {%LOCALAPPDATA%\Programs\Python\Python313\tcl\tcl8.6}
 
 This probably means that Tcl wasn't installed properly.
 ```
@@ -69,7 +69,7 @@ Run these checks after `tkinter.Tk()` works locally:
 
 - Set the panel count directly and confirm every panel is redistributed across the unchanged total artwork width.
 - Export ICC-managed JPG, TIFF, and raster PDF and inspect the embedded profile/output intent in the production color tool.
-- Cancel a multi-job run, restart the app abnormally, restore the recovery queue, and use `Retry Failed / Resume`.
+- Cancel a multi-job run, simulate an abnormal shutdown, restore the recovery queue, and use `Retry / Resume`.
 - Review the preflight panel count, effective DPI, estimated size, BigTIFF status, and free-space warning before continuing.
 
 - Launch `python artboard_cutter_gui_advanced.py`.
@@ -83,13 +83,13 @@ Run these checks after `tkinter.Tk()` works locally:
   queue rows, queue headings, and preview overlays remain readable.
 - Confirm field labels blend into their card surface and do not appear as
   selected/highlighted blocks.
-- Confirm toolbar/action icons appear for preview, queue, export, browse, and
-  log actions in both Soft Blue and Dark Pro.
+- Check toolbar buttons, the preview controls and the fixed export bar in both
+  Soft Blue and Professional Dark.
 - Confirm the empty preview workspace and empty artwork queue message remain
   readable in every theme.
-- Export both Raster and PDF Preserve with `Shared` and `Left` overlap modes; compare
+- Export both Raster and Lossless PDF with `Shared` and `Left` overlap modes. Compare
   panel dimensions and visible overlap zones against the live preview.
-- In PDF Preserve mode, test both PDF/AI-compatible PDF content and raster image
+- In Lossless PDF mode, test both PDF/AI-compatible PDF content and raster image
   inputs. Raster images should stay embedded raster content inside PDF panels,
   not become traced vector paths.
 - Test interactive preview editing: mouse wheel zoom, middle mouse pan, Add
@@ -100,10 +100,11 @@ Run these checks after `tkinter.Tk()` works locally:
   handling is enabled, confirm conversion or embedding matches the selected profile.
 - Cancel a multi-panel export and confirm no partial replacement set remains.
 - Save/apply/delete a preset, then save and reload a complete queue job.
-- Shrink the application window vertically and horizontally. Confirm there are
-  no global root-window scrollbars, the preview remains in the left panel, and
-  the right control column exposes queue/settings/run/log content through its
-  own vertical scrollbar only when needed.
+- Shrink the window in both dimensions. Check the first queue checkbox and
+  Remove action after the size columns disappear. Scroll the settings on the
+  right and confirm the export controls stay visible.
+- Switch between Queue and Activity log below the preview. Use Hide and Show,
+  then check that the same view, artwork and selection return.
 
 ## Preview/Export Equivalence
 
@@ -156,10 +157,129 @@ Real `.ai` artboard names require all of the following:
 - Adobe Illustrator installed and already running
 - `pywin32`
 
-The `Get Names` queue action runs Illustrator lookup in the background with a
-timeout and does not cold-start Illustrator. If Illustrator is unavailable,
-unresponsive, or blocked by its own missing-link/modal state, the app keeps the
-numbered names and shows a user-facing warning.
+The `Get Names` queue action uses an already-running Illustrator session. The
+Python source launch runs a helper with a timeout. The executable uses COM
+on a worker thread and may wait for an Illustrator dialog. A timeout can
+leave a document open. Verify a modified, already-open document is never
+closed and that a separate Illustrator session stays open after a timeout.
+
+## Second review follow-up
+
+On 16 December 2026 the full Windows suite ran **228 tests with zero failures or skips**. The standalone build at `dist/verified-review-fixes/ArtboardCutter.exe` passed `--self-test`, including the rotated printable annotation, hidden layer, pending recovery job and full-depth TIFF checks. Compilation, dependency checks, selected Ruff checks and Git whitespace checks passed.
+
+| Finding from the [second review](program-review-2026-12-16.md) | Verified behavior | Regression coverage |
+| --- | --- | --- |
+| 1. Job save safety | Restricted job extensions. Queued and importing files, aliases, hard links and another window's recovery file were protected. Legacy and current job files remained writable. | [Jobs](../tests/test_jobs.py), [queue](../tests/test_queue_safety.py) |
+| 2. Illustrator ownership | Reused open documents. Simulated edits, ambiguous identity, concurrent activity and timeouts left user documents and processes alone. | [Illustrator](../tests/test_illustrator_integration.py) |
+| 3. Printable PDF marks | Printable rectangles retained color and placement across four rotations. Checked text fields, checkboxes, print-only marks, screen-only comments and hidden layers. Unsupported appearances stopped publication. | [Printable appearances](../tests/test_printable_appearances.py) |
+| 4. Premultiplied TIFFs | Half-red over white matched across TIFF and BigTIFF at 8 and 16 bits. Preview and Raster gave (255, 127, 127). Lossless PDF gave (254, 126, 126) in MuPDF. | [TIFF rendering](../tests/test_tiff_raster_fidelity.py), [transparency](../tests/test_transparency_rendering.py) |
+| 5. CMYK BigTIFF conversion | Independent source-profile transforms matched output. For full cyan, Coated FOGRA39 produced (0, 159, 227) and US Web Coated SWOP produced (0, 174, 239) in sRGB. Mismatched profiles were rejected. | [TIFF profiles](../tests/test_tiff_raster_fidelity.py) |
+| 6. Solid panels | Crop-aligned diagnostic sampling accepted solid panels at 100 and 127 mm seams in PDF, TIFF and JPG. Simulated blank rendering still stopped publication. | [Blank detection](../tests/test_raster_blank_detection.py) |
+| 7. Resume | A paused batch saved Done, Processing and Pending states. Recovery retried the active and unstarted rows only. Checked legacy snapshots with selected Ready rows. | [Queue](../tests/test_queue_safety.py) |
+| 8. Multiple windows | Tested closure in both orders and startup from an explicit job. Separate Windows processes also confirmed a live owner's lock prevented recovery until abrupt exit. | [Queue](../tests/test_queue_safety.py), [session locking](../src/artboard_cutter_core/recovery.py) |
+| 9. Edits during export | Settings stayed disabled when changing selection. Queue actions and late name results left worker inputs unchanged. Completed imports appeared after the batch. | [Queue](../tests/test_queue_safety.py) |
+| 10. Page names | Removing the first and third pages and reordering the remaining rows retained the correct source names. | [Queue](../tests/test_queue_safety.py) |
+
+An independent strict PDF readback also confirmed original 16-bit samples, alpha masks and ICC bytes in eight RGB and CMYK panels. Poppler and MuPDF both passed the transparency tests. In separate Poppler checks, printable rectangles and a text field matched the source at four rotations. A rotated note icon showed small edge smoothing differences at 90° and 180° with unchanged placement.
+
+The tests used synthetic artwork. Illustrator ownership checks used simulated COM sessions. Live Illustrator and physical printer or RIP acceptance remain manual checks. Context7 reached its quota, so file locking was checked directly against the Python 3.14 [Windows locking documentation](https://docs.python.org/3.14/library/msvcrt.html#msvcrt.locking) and [Unix file locking documentation](https://docs.python.org/3.14/library/fcntl.html#fcntl.flock). The two-process test ran on Windows.
+
+## Third review follow-up
+
+The 16 December 2026 Windows run passed **278 tests with no skips**, including both PDF readers and the hard-link and Tk checks. The build in `dist/verified-third-review/ArtboardCutter.exe` passed `--self-test`. The previous builds remain in their original locations.
+
+| ID | What the regression test verifies | Test file |
+| --- | --- | --- |
+| H1 | Both 8-bit and 16-bit checkerboards reduce to gray across preview, PDF, TIFF and JPG. Partial opacity is averaged once across strips. | [Raster](../tests/test_raster_review.py) |
+| H2 | Default RGB uses the source ICC profile. Switching the alpha tag at full opacity preserves appearance. Convert and Embed only each follow the selected behavior. | [Raster](../tests/test_raster_review.py) |
+| H3 | MuPDF and Poppler agree on page dimensions at 5,080, 6,000 and 10,400 mm, including a portrait case. Preflight checks both dimensions. | [Page sizes](../tests/test_native_pdf_fidelity.py) |
+| H4 | Ordinary TIFF and BigTIFF preserve original colors at alpha 0, 1, 10, 128 and 255. | [8-bit samples](../tests/test_native_pdf_fidelity.py) |
+| H5 | 8-bit CMYK straight and associated images render identically within each reader. Original color, mask and ICC bytes survive. | [CMYK alpha](../tests/test_native_pdf_fidelity.py) |
+| H6 | PDF page transparency groups and ICC blending spaces survive placement and splitting. | [PDF color](../tests/test_vector_color_context.py) |
+| H7 | Output intents preserve the ICC stream and the rendered device colors. | [PDF color](../tests/test_vector_color_context.py) |
+| H8 | A recovered queue writes to its original folder regardless of window close order. Legacy sessions require a folder choice. Portable jobs cannot redirect output. | [Recovery](../tests/test_session_fidelity.py) |
+| H9 | The legacy command protects existing outputs, accepts explicit replacement and retains the complete previous set on conflict. | [Command](../tests/test_command_output.py) |
+| M1 | Seams remain clean at 254 and 300 DPI. A fractional 16-bit crop matches between the streamed and full-frame paths. | [Raster](../tests/test_raster_review.py) |
+| M2 | Aligned probes accept tall solid panels in each fit mode and reject simulated missing artwork. | [Vector verification](../tests/test_vector_blank_detection.py) |
+| M3 | All eight TIFF orientations are checked against known corner colors and dimensions in preview and Raster. Lossless PDF rejects unsupported orientations at preflight. | [Raster](../tests/test_raster_review.py), [Lossless](../tests/test_native_pdf_fidelity.py) |
+| M4 | Compressed gradients trigger a disk warning based on decoded pixels. The estimate covers output and possible temporary files. | [Preflight](../tests/test_native_pdf_fidelity.py), [spill budget](../tests/test_export_improvements.py) |
+| M5 | A wrong vertical DPI, invalid ICC data or a different valid profile blocks TIFF and JPG publication. | [Raster](../tests/test_raster_review.py) |
+| M6 | Removing the predictor dictionary from the original alternate or either mask prevents publication. Legitimate plain Flate still works. | [TIFF streams](../tests/test_tiff_streaming.py) |
+| M7 | A stalled save allows cancellation. Progress writes coalesce in order, and closing waits for the writer before removing the snapshot. | [Recovery](../tests/test_session_fidelity.py) |
+| M8 | Saving during a delayed import produces a job containing both files. | [Jobs](../tests/test_session_fidelity.py) |
+| M9 | An unchanged window no longer erases presets. Conflicting edits and unreadable settings preserve the previously saved data. | [Presets](../tests/test_session_fidelity.py) |
+| M10 | Reset Size and destination changes update the recovery file after the debounce interval. | [Recovery](../tests/test_session_fidelity.py) |
+| M11 | At 8× zoom, the preview allocates only the viewport plus a small margin. A one-pixel pan reuses the image. Offscreen artwork allocates no new image. | [Preview](../tests/test_panel_limits.py) |
+| M12 | Text input, Set, Add Panel, loaded jobs and output planning enforce the 999-panel limit. | [Limits](../tests/test_panel_limits.py) |
+| M13 | Parent counts agree with the checked pages after load, recovery and retry. An empty retry preserves selections. | [Queue](../tests/test_session_fidelity.py) |
+| L1 | Repeated redistribution and Add Panel preserve the width passed to export, including 5,000 mm split 303 ways. | [Width precision](../tests/test_panel_limits.py) |
+| L2 | Invalid paths on unchecked rows are reported before the existing queue is replaced. | [Job validation](../tests/test_session_fidelity.py) |
+
+### Additional checks
+
+- Independent readback of eight RGB and CMYK panels covered every 16-bit opacity. All 917,504 original color values, 262,144 alpha values and 760,240 ICC bytes matched. The straight display copy and both masks were checked separately.
+- The Coated FOGRA39 transparency patch gave (54, 168, 173) in MuPDF 1.28.2 and (47, 169, 174) in Poppler 26.11.0 for all four combinations of depth and alpha type. Each reader used its own color engine. Both rendered a 6,000 × 254 mm panel at 1,701 × 72 pixels at 7.2 DPI.
+- The Adobe RGB test patch converted to (0, 191, 40) in sRGB for both alpha tags. The old MuPDF TIFF path produced (9, 191, 38). The new result matches the direct profile transform. The FOGRA39 cyan patch retained (0, 159, 227).
+- With 500 distinct local sources, six runs measured a median 2.67 ms for the UI progress update and enqueue. A complete background save still took about 229 ms. The initial synchronous checkpoint took about 237 ms. These are local measurements.
+- Native TIFF regression tests also cover [physical fit modes](../tests/test_native_tiff_fit.py) and [JPEG tables](../tests/test_raster_review.py). The packaged self-test includes the JPEG decoder.
+- The test fixtures were synthetic. Confirm printer limits for oversized PDF 2.0 pages and proof real production colors on the target device. Live Illustrator, the installer and a physical printer or RIP were outside this run.
+
+## Code-quality follow-up
+
+The follow-up Windows run on 16 December 2026 passed **295 tests with no skips** in 57.154 seconds. Ruff 0.16.2 reported **zero diagnostics**, down from 132. The repository-wide scan also passed with caching and inline suppression disabled. Compilation, dependency checks, Git whitespace checks and the self-test in `dist/verified-code-quality/ArtboardCutter.exe` passed.
+
+The 17 additional tests cover these failure paths.
+
+- [Export failures](../tests/test_export_failures.py) cover required PDF boxes, CLI borders, TIFF decoding, document retries, unavailable disk-space information and raster write failures.
+- [GUI failures](../tests/test_gui_failures.py) cover imports and exports with empty error messages, interrupted row deletion, locked recovery files, invalid dimensions, failed redraws, queued callbacks and Tk error reporting.
+- [State and logs](../tests/test_state_boundaries.py) cover recovery after a failed notification, malformed job rows and timestamps across daylight-saving changes.
+
+The independent TIFF diagnostic produced the same measurements as the third-review build in Poppler and MuPDF. A fresh readback matched all 917,504 original 16-bit color values, 262,144 alpha values and 760,240 ICC bytes across the eight panels.
+
+```powershell
+.\.venv\Scripts\python.exe -m ruff check --no-cache --ignore-noqa .
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+## Fourth review and studio layout
+
+The full Windows run passed **336 tests with no skips** in 91.048 seconds.
+The 41 additional tests cover the 20 findings and studio layout, including
+approval and rollback after edits, TIFF filtering and color, print visibility,
+damaged streams, queue events, recovery and compact window sizes.
+
+Poppler and MuPDF passed the 16-bit transparency checks. An independent
+eight-panel check using the application modules from the verified executable
+and locally installed dependencies matched all 917,504 original color values,
+262,144 alpha values and 760,240 ICC bytes. These fixtures cover straight
+and premultiplied RGB and CMYK TIFFs.
+
+The standalone executable in `dist/verified-studio` passed `--self-test`.
+Inno Setup compiled the same executable into a local installer. Installing
+it and checking the Windows file association remain manual release checks.
+
+## Studio finish and responsiveness
+
+The Windows suite passed **352 tests with no skips** in 55.751 seconds.
+The 16 additional cases cover [studio navigation and window placement](../tests/test_studio_finish.py),
+[preview gestures](../tests/test_preview_performance.py) and
+[event dispatch and log batching](../tests/test_event_responsiveness.py).
+The packaged application passed its self-test. A separate copy launched with
+temporary settings, restored an off-screen position, completed three window
+resizes and saved the final geometry on close without a callback traceback.
+
+Check the compact window at 100%, 125%, 150%, 175% and 200% Tk scaling. Verify
+the artwork stays still when the inspector gains a scrollbar and when Start
+export changes to Cancel export. Confirm the panel labels clear the artwork
+and Tab navigation reveals controls near both ends of the inspector.
+
+A local comparison used the previous studio build and the finished studio
+application modules with the same installed dependencies and a synthetic
+1600 × 960 image. Across three trials, the median elapsed time for 20 small
+window changes fell from 2.92 to 1.73 seconds, including a fixed 210 ms
+settling interval in each trial. The median of the three wheel-zoom medians
+fell from 7.97 to 4.19 ms. These measurements include Tk event dispatch.
+They do not measure display refresh rate or physical input latency.
 
 ## Diff Artifacts
 
@@ -188,7 +308,7 @@ The 2026-08-11 baseline runs the complete suite on a real Windows desktop so Tk,
 git diff --check
 ```
 
-Expected baseline: 129 tests executed with 12 GUI skips when Tk is unavailable. Coverage includes every output format, lossless RGB/CMYK TIFF-to-PDF bytes, Shared/Left overlap, PDF layer visibility, multi-page input, cancellation/rollback, overwrite/stale cleanup, malformed persistence data, Explorer job launch, queue lifecycle, themes, recovery, and multi-panel TIFF content checks.
+Compare the test count with the latest review above. Check any skipped tests individually. The full Windows run needs working Tk, permission to create temporary hard links and Poppler's `pdftoppm` on PATH.
 
 For release acceptance, install the generated setup package and verify that double-clicking a `.artboard-job` file with spaces in its path launches Artboard Cutter and loads the saved queue. Legacy `.artboard-job.json` files should remain loadable from **Load Job...** but are intentionally not registered as the system-wide `.json` handler.
 

@@ -7,7 +7,7 @@ from src.artboard_cutter_core.version import APP_VERSION
 
 class UpdateVersionTests(unittest.TestCase):
     def test_equivalent_short_version_is_not_newer(self):
-        self.assertFalse(UpdateInfo("1.2", "https://example.invalid/download").is_newer)
+        self.assertFalse(UpdateInfo(APP_VERSION + ".0", "https://example.invalid/download").is_newer)
 
     def test_patch_release_is_newer(self):
         parts = [int(part) for part in APP_VERSION.split(".")]
@@ -24,8 +24,9 @@ class UpdateVersionTests(unittest.TestCase):
 
     def test_valid_update_manifest_is_parsed(self):
         response = MagicMock()
+        next_major = f"{int(APP_VERSION.split('.')[0]) + 1}.0.0"
         response.read.return_value = (
-            b'{"version":"1.3.0","download_url":"https://example.invalid/app.exe",'
+            b'{"version":"' + next_major.encode() + b'","download_url":"https://example.invalid/app.exe",'
             b'"notes_url":"https://example.invalid/notes","sha256":"ABCDEF"}'
         )
         context = MagicMock()
@@ -35,7 +36,7 @@ class UpdateVersionTests(unittest.TestCase):
         with patch("src.artboard_cutter_core.updates.urlopen", return_value=context):
             update = check_for_update("https://example.invalid/manifest.json")
 
-        self.assertEqual(update.version, "1.3.0")
+        self.assertEqual(update.version, next_major)
         self.assertEqual(update.sha256, "abcdef")
         self.assertTrue(update.is_newer)
 
@@ -46,9 +47,11 @@ class UpdateVersionTests(unittest.TestCase):
         context.__enter__.return_value = response
         context.__exit__.return_value = False
 
-        with patch("src.artboard_cutter_core.updates.urlopen", return_value=context):
-            with self.assertRaisesRegex(ValueError, "JSON object"):
-                check_for_update("https://example.invalid/manifest.json")
+        with (
+            patch("src.artboard_cutter_core.updates.urlopen", return_value=context),
+            self.assertRaisesRegex(ValueError, "JSON object"),
+        ):
+            check_for_update("https://example.invalid/manifest.json")
 
 
 if __name__ == "__main__":

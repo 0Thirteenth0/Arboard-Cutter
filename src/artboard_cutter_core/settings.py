@@ -7,8 +7,8 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .concurrency import open_locked_file
 from .modes import normalize_export_mode
-
 
 EXPORT_PRESET_FIELDS = (
     "bleed_mm",
@@ -23,7 +23,9 @@ EXPORT_PRESET_FIELDS = (
     "rendering_intent",
 )
 
-_WINDOW_GEOMETRY_PATTERN = re.compile(r"^[1-9]\d*x[1-9]\d*(?:[+-]\d+[+-]\d+)?$")
+WINDOW_GEOMETRY_PATTERN = re.compile(
+    r"([1-9]\d{0,5})x([1-9]\d{0,5})(?:(\+?-\d{1,6}|\+\d{1,6})(\+?-\d{1,6}|\+\d{1,6}))?"
+)
 
 
 def normalize_export_presets(presets) -> dict[str, dict[str, str]]:
@@ -84,10 +86,16 @@ def default_output_dir() -> Path:
 
 
 def load_settings(path: Path | None = None) -> AppSettings:
-    settings_path = path or default_settings_path()
+    try:
+        return _read_settings(path or default_settings_path())
+    except OSError:
+        return AppSettings()
+
+
+def _read_settings(settings_path: Path) -> AppSettings:
     try:
         data = json.loads(settings_path.read_text(encoding="utf-8"))
-    except Exception:
+    except (FileNotFoundError, ValueError, RecursionError):
         return AppSettings()
     if not isinstance(data, dict):
         return AppSettings()
@@ -110,16 +118,44 @@ def load_settings(path: Path | None = None) -> AppSettings:
     settings.presets = normalize_export_presets(settings.presets)
     settings.color_mode = "CMYK" if str(settings.color_mode).upper() == "CMYK" else "RGB"
     settings.export_mode = normalize_export_mode(settings.export_mode)
-    if settings.window_geometry and not _WINDOW_GEOMETRY_PATTERN.fullmatch(settings.window_geometry):
+    if settings.window_geometry and not WINDOW_GEOMETRY_PATTERN.fullmatch(settings.window_geometry):
         settings.window_geometry = ""
     return settings
 
 
-def save_settings(settings: AppSettings, path: Path | None = None) -> None:
+def save_settings(
+    settings: AppSettings,
+    path: Path | None = None,
+    *,
+    previous_presets: dict[str, dict[str, str]] | None = None,
+) -> None:
     settings_path = path or default_settings_path()
     settings.export_mode = normalize_export_mode(settings.export_mode)
     settings.presets = normalize_export_presets(settings.presets)
     settings_path.parent.mkdir(parents=True, exist_ok=True)
+    # A stable lock file covers the complete read/merge/replace operation.
+    # Locking settings.json itself would lose the lock when it is replaced.
+    with open_locked_file(settings_path.with_name(settings_path.name + ".lock"), blocking=True):
+        if previous_presets is not None:
+            # Propagate read failures so an inaccessible file cannot be
+            # mistaken for a new installation with no presets.
+            latest = _read_settings(settings_path).presets or {}
+            for name in previous_presets.keys() | settings.presets.keys():
+                before = previous_presets.get(name)
+                edited = settings.presets.get(name)
+                if before == edited:
+                    continue
+                if latest.get(name) not in (before, edited):
+                    raise ValueError(f"Another window changed preset '{name}'. Review it before editing again.")
+                if edited is None:
+                    latest.pop(name, None)
+                else:
+                    latest[name] = edited
+            settings.presets = latest
+        _write_settings(settings, settings_path)
+
+
+def _write_settings(settings: AppSettings, settings_path: Path) -> None:
     payload = json.dumps(asdict(settings), indent=2)
     temp_path = None
     try:
@@ -131,10 +167,10 @@ def save_settings(settings: AppSettings, path: Path | None = None) -> None:
             dir=settings_path.parent,
             delete=False,
         ) as handle:
+            temp_path = Path(handle.name)
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-            temp_path = Path(handle.name)
         os.replace(temp_path, settings_path)
     finally:
         if temp_path is not None:

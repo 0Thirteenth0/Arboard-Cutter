@@ -6,6 +6,64 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-17
+
+### Added
+
+- Give the preview more space with a collapsible queue and activity log, compact panel settings, canvas file drops, keyboard shortcuts and a fixed export bar.
+- Export unsigned 16-bit grayscale, RGB and CMYK TIFF or BigTIFF artwork as native 16-bit PDF images with the original embedded ICC profile. Support strips, tiles and separate color planes.
+- Preserve a tagged straight or premultiplied alpha channel in a 16-bit PDF soft mask, including the original color samples under transparent pixels.
+- Check lossless TIFF panel dimensions, sample depth, transparency mask and ICC profile before replacing existing outputs.
+
+### Changed
+
+- Update Pillow to 13.0.0 for image decoding and TIFF metadata handling fixes.
+- Refine the studio controls and improve contrast across themes. Keep the artwork steady as scrollbars or export actions change. Restore windows within available desktop space.
+- Group repeated window and preview redraws, zoom around the pointer and process long export logs in batches. Respect Windows animation preferences when scrolling settings.
+- Reduce premultiplied 16-bit PDF sizes by choosing lossless compression separately for display colors, original colors, alpha and ICC data.
+- Speed up premultiplied 16-bit TIFF exports by compressing independent streams in parallel. Write straight colors directly to the staged PDF, share a 32 MiB buffer budget across panels and account for fewer temporary files in preflight.
+
+### Fixed
+
+- Retain recovery data when closing during an interrupted batch and prevent imports from being lost when another job opens.
+- Include dynamically loaded TIFF codecs in the Windows build. Check the packaged app against 19 compressed TIFF fixtures.
+
+- Preserve transparent color keys and grayscale alpha in profiled 16-bit PNGs, retain fine detail across TIFF strips and apply print-only PDF layers during rasterization.
+- Keep ink separation consistent when assigning CMYK profiles, honor PNG orientation and avoid rejecting solid panels or colors that look identical in display RGB.
+- Validate source profiles and native raster PDF placement and samples. Retain large compatible PNG profiles, pixel aspect and original TIFF depth through document exports.
+- Detect changes to source bytes, keep destination profiles stable across the batch and accept cancellation up to publication. Allow extra disk space for detailed JPEGs.
+- Make missing sources retryable, refresh source dimensions after export and keep queue actions accessible on small high-DPI displays.
+
+- Protect same-size edits with preserved timestamps during replacement, deletion and rollback. Verify all TIFF strips and checksums for both copies of premultiplied PDF images and masks.
+- Keep seam drags and asynchronous Illustrator results attached to the right edits. Prevent stale recovery at startup of a batch, keep polling after preview failures, and surface combined space warnings.
+- Reject unsupported TIFF channels and color tags. Correct opaque reductions, grayscale ICC conversion, RGB profile assignment, post-conversion blank checks and JPEG axis limits.
+- Use consistent printable appearances across preview and output, guard visible link borders, independently verify stretched panels and reject invalid legacy CLI dimensions.
+
+- Report import, preview, recovery and export failures in the GUI, including exceptions with empty messages. Keep queue rows and their source protections until removal succeeds.
+- Stop staged publication when required PDF boxes, requested borders or TIFF verification fail. Preserve the original error during cleanup and warn if free space cannot be checked.
+- Keep recovery writes running after a failed notification. Include local UTC offsets in log timestamps and distinguish malformed job fields from invalid values.
+- Preserve fine details, embedded source colors and TIFF orientation in preview and Raster. Align crops and streamed bands to the final pixel grid.
+- Preserve hidden 8-bit TIFF colors and use straight display images for premultiplied 8-bit samples. Keep large TIFF panels at their physical size in Poppler and MuPDF.
+- Copy PDF transparency groups and output intents, and prevent adjacent artwork from affecting the blank-panel check.
+- Verify both raster resolution axes, exact output ICC bytes and each selected TIFF predictor. Estimate disk space from decoded samples, masks, profiles and temporary files.
+- Recover the correct output folder per window. Save progress in the background, wait for pending imports, merge preset changes and keep Reset Size and queue selection in sync.
+- Bound zoomed previews to the visible area, enforce the 999-panel limit, preserve editable width precision and reject malformed source paths before loading jobs.
+- Require explicit replacement and stage the full set in the legacy Python command.
+- Restrict Save Job to job filenames and protect queued and pending artwork, file aliases and recovery snapshots.
+- Reuse open Illustrator documents, avoid closing documents of uncertain ownership and leave Illustrator processes running after lookup timeouts. Assign names by original artboard index even after queue edits.
+- Place printable PDF annotations and form appearances in Lossless PDF panels. Stop safely when the stored appearance cannot be used.
+- Apply premultiplied TIFF transparency once in preview, Raster and 8-bit Lossless PDF. Use the embedded CMYK source profile for native TIFF raster conversion.
+- Align the blank-output check to panel edges so a neighboring color cannot invalidate a solid panel.
+- Save pending batch members before export, keep recovery files separate across windows and allow recovery when launching a saved job.
+- Lock queue changes and settings during export, defer pending imports and discard stale Illustrator name lookups.
+- Fix partly opaque rendering in Poppler for premultiplied 16-bit TIFFs. Use straight color for display and printing, preserve the original image as a PDF alternate, and include additional disk space in preflight.
+- Protect queued and pending source files against panel replacement and cleanup. List each change at preflight and stop the affected job if an approved file changes.
+- Preserve PDF page rotation and layer visibility, including default-off configurations and duplicate layer names.
+- Apply RGB source profiles once. Use the selected ICC profile for both the raster PDF image and output intent, and verify both before publishing.
+- Limit oversized TIFF reads, composite tagged transparency on white, and honor cancellation during lossless PDF verification.
+- Keep pixel-aligned TIFF panel boundaries exact when rounding physical dimensions to pixel coordinates.
+- Include outside bleed in scale and stretch warnings, respect explicit Raster PDF presets, and budget for uncompressed raster PDF images.
+
 ## [1.2.4] - 2026-09-10
 
 ### Added
