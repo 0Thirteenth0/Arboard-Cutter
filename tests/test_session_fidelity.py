@@ -155,7 +155,11 @@ class SessionFidelityTests(QueueWindowTestCase):
             while not job.exists() and time.monotonic() < deadline:
                 app.update()
                 time.sleep(0.01)
-        self.assertEqual([Path(p.file_path) for p in load_job(job)], [self.source, second])
+        # Windows may expand an 8.3 temporary directory alias during import.
+        self.assertEqual(
+            [Path(p.file_path).resolve(strict=True) for p in load_job(job)],
+            [self.source.resolve(strict=True), second.resolve(strict=True)],
+        )
 
     def test_size_reset_and_output_folder_edits_refresh_debounced_snapshot(self):
         app = self.window()
