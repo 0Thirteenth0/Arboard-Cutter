@@ -110,8 +110,10 @@ class FileRevision:
                     digest = hasher.digest()
         return cls(path, (info.st_dev, info.st_ino), info.st_size, info.st_mtime_ns, digest)
 
-    def matches(self, path: Path, *, check_content: bool = True) -> bool:
-        current = self.read(path, fingerprint=check_content and self.digest is not None)
+    def matches(self, path: Path, *, check_content: bool = True, check_cancelled=None) -> bool:
+        current = self.read(
+            path, fingerprint=check_content and self.digest is not None, check_cancelled=check_cancelled,
+        )
         return current is not None and (not check_content or current.digest == self.digest) and (
             current.identity, current.size, current.modified_ns
         ) == (self.identity, self.size, self.modified_ns)
@@ -225,6 +227,7 @@ class StagedOutputSet:
             path.with_name(f".{path.stem}.{token}.tmp{path.suffix}")
             for path in self.final_paths
         ]
+        self._verification_inputs: dict[Path, FileRevision] = {}
         self._backup_paths = [
             path.with_name(f".{path.name}.{token}.backup")
             for path in self.plan.targets
@@ -235,16 +238,33 @@ class StagedOutputSet:
             path.parent.mkdir(parents=True, exist_ok=True)
         return self
 
+    def snapshot_for_verification(self, path: Path, *, cancel_check=None) -> None:
+        """Bind verification to these bytes before the verifier or callbacks run."""
+        def check_cancelled():
+            if cancel_check():
+                raise ExportCancelled("Export cancelled.")
+
+        revision = FileRevision.read(path, fingerprint=True, check_cancelled=check_cancelled if cancel_check else None)
+        if revision is None:
+            raise OutputConflictError(f"Staged output disappeared before verification: {path}")
+        self._verification_inputs[path] = revision
+
     def commit(self, *, cancel_check=None) -> None:
         def check_cancelled():
             if cancel_check and cancel_check():
                 raise ExportCancelled("Export cancelled.")
 
-        # Hash every panel that a later install failure could roll back. Do
-        # this while the prior outputs are still available at their paths.
+        # Keep the verification-time originals for rollback. When verification
+        # was disabled, only a panel that can be rolled back needs a digest.
         stages = []
         for path in self.stage_paths:
             check_cancelled()
+            if path in self._verification_inputs:
+                staged = self._verification_inputs[path]
+                if not staged.matches(path, check_content=False):
+                    raise OutputConflictError(f"Staged output changed or disappeared: {path}")
+                stages.append(staged)
+                continue
             staged = FileRevision.read(
                 path, fingerprint=path != self.stage_paths[-1],
                 check_cancelled=check_cancelled if cancel_check else None,
@@ -270,7 +290,12 @@ class StagedOutputSet:
                     if not rev.matches(backup):
                         raise OutputConflictError(f"File changed during replacement: {final}")
             for staged, final in zip(stages, self.final_paths, strict=True):
-                if not staged.matches(staged.path, check_content=False):
+                # Check the bytes immediately before installation, even for
+                # the final panel. Edits can preserve size and timestamps.
+                if not staged.matches(
+                    staged.path, check_content=staged.path in self._verification_inputs,
+                    check_cancelled=check_cancelled if cancel_check else None,
+                ):
                     raise OutputConflictError(f"Staged output changed or disappeared: {staged.path}")
                 _install_new(staged.path, final)
                 installed.append((staged, final))

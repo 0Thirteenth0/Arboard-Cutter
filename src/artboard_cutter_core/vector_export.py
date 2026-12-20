@@ -5,17 +5,21 @@ import math
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-try:
-    import pymupdf as fitz
-except ImportError:
-    import fitz  # type: ignore
+import pymupdf as fitz
 
 from .errors import ExportCancelled
+from .jpeg_pdf import jpeg_for_export
 from .layout import compute_panel_layout
 from .logging_config import log_event
 from .lossless_tiff_pdf import export_lossless_image_pdf, inspect_lossless_tiff
 from .output_io import OutputPlan, StagedOutputSet, build_output_paths
-from .pdf_io import force_page_boxes, page_box_snapshot
+from .overlap_marks import (
+    DEFAULT_MARK_OPACITY,
+    check_height_fit_marks,
+    draw_pdf_marks,
+    panel_marks,
+)
+from .pdf_io import finished_trim_box, page_box_snapshot, panel_placement
 from .units import mm_to_pt, pt_to_mm
 from .verification import vector_probe_color, verify_pdf_output
 
@@ -97,6 +101,22 @@ def _printable_marks(page):
             mark = advance(mark)
 
 
+def _appearance_matrix(mark, appearance, rotation):
+    mupdf = fitz.mupdf
+    if not rotation or not (mupdf.pdf_annot_flags(mark) & fitz.PDF_ANNOT_IS_NO_ROTATE):
+        return fitz.Matrix(mupdf.pdf_annot_transform(mark))
+
+    # MuPDF can displace a NoRotate appearance whose BBox has a nonzero
+    # origin. Fit the transformed appearance in PDF user space, then undo
+    # the page rotation about the annotation's fixed upper-left corner.
+    rect = fitz.Rect(mupdf.pdf_to_rect(mupdf.pdf_dict_gets(mupdf.pdf_annot_obj(mark), "Rect")))
+    bounds = fitz.Rect(mupdf.pdf_xobject_bbox(appearance)) * fitz.Matrix(mupdf.pdf_xobject_matrix(appearance))
+    if rect.is_empty or rect.is_infinite or bounds.is_empty or bounds.is_infinite:
+        raise ValueError("The appearance has an invalid placement.")
+    anchor = fitz.Matrix(1, 0, 0, 1, rect.x0, rect.y1)
+    return bounds.torect(rect) * ~anchor * fitz.Matrix(rotation) * anchor
+
+
 def _copy_printable_appearances(page, target) -> None:
     """Place only the selected vector appearances on the temporary page.
 
@@ -140,15 +160,14 @@ def _copy_printable_appearances(page, target) -> None:
             or mupdf.pdf_to_name(mupdf.pdf_dict_gets(appearance, "Subtype")) != "Form"
         ):
             raise ValueError("A stored normal appearance is missing or unsupported.")
-        matrix = mupdf.pdf_annot_transform(mark)
-        values = (matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f)
-        if not all(map(math.isfinite, values)) or matrix.a * matrix.d == matrix.b * matrix.c:
+        matrix = _appearance_matrix(mark, appearance, page.rotation)
+        if not all(map(math.isfinite, matrix)) or matrix.a * matrix.d == matrix.b * matrix.c:
             raise ValueError("The appearance has an invalid placement.")
         layer = mupdf.pdf_dict_gets(mupdf.pdf_annot_obj(mark), "OC")
         if not mupdf.pdf_is_null(layer):
             commands.append(f"/OC /{add_resource('Properties', layer)} BDC")
         name = add_resource("XObject", appearance)
-        commands.append(f"q {fitz.format_g(values)} cm /{name} Do Q")
+        commands.append(f"q {fitz.format_g(tuple(matrix))} cm /{name} Do Q")
         if not mupdf.pdf_is_null(layer):
             commands.append("EMC")
     if commands:
@@ -230,16 +249,11 @@ def _print_layers(doc):
             mupdf.pdf_enable_layer(pdf, index, previous)
 
 
-def print_pixmap(page, **kwargs):
-    """Render the prepared page using the PDF's print layer configuration.
-
-    Page.get_pixmap builds its display list for screen viewing. Build that
-    list with Print usage when optional content is present. The display
-    list still accepts the caller's exact panel matrix and bounded clip.
-    """
+def print_display_list(page):
+    """Return the print-specific commands for a layered PDF, if needed."""
     doc = getattr(page, "parent", None)
     if not getattr(doc, "is_pdf", False) or doc.xref_get_key(doc.pdf_catalog(), "OCProperties")[0] == "null":
-        return page.get_pixmap(**kwargs)
+        return None
     mupdf = fitz.mupdf
     source = mupdf.pdf_page_from_fz_page(page.this)
     commands = fitz.DisplayList(mupdf.fz_bound_page(page.this))
@@ -249,7 +263,13 @@ def print_pixmap(page, **kwargs):
             mupdf.pdf_run_page_with_usage(source, device, mupdf.FzMatrix(), "Print", mupdf.FzCookie())
     finally:
         mupdf.fz_close_device(device)
-    return commands.get_pixmap(**kwargs)
+    return commands
+
+
+def print_pixmap(page, **kwargs):
+    """Render the prepared page using the PDF's print layer configuration."""
+    commands = print_display_list(page)
+    return (commands if commands is not None else page).get_pixmap(**kwargs)
 
 
 @contextmanager
@@ -297,8 +317,48 @@ def _to_source(visible_rect, unrotated_rect, rotation):
     return undo_rotation * (visible_rect * undo_rotation).torect(unrotated_rect)
 
 
-def _verify_panel(path, name, size_pt, source, clip, log_cb, rotation=0) -> None:
-    result = verify_pdf_output(path, expected_size_pt=size_pt, vector_probe=True)
+def _place_pdf_panel(page, source, index, width, height, trim, rotation, left, artwork_width):
+    """Place one full page under the panel clip without rounding its scale twice."""
+    doc = page.parent
+    x, w, h, clip = panel_placement(page, width, height, trim, left, artwork_width)
+    # Use the same sub-pixel bias as direct images. A form can contain
+    # inline images, so testing its resource dictionary alone is insufficient.
+    x, y, w, h = x + 1e-8, 1e-8, w - 2e-8, h - 2e-8
+    # Let MuPDF graft the resources and determine the visible source box.
+    # Its generated form Matrix rounds to five decimal places. A small
+    # rounding error there scales with the size of the original artwork.
+    page.show_pdf_page(page.rect, source, index, keep_proportion=False)
+    form, = (ref for ref, _, parent, _ in page.get_xobjects() if not parent)
+    raw = doc.xref_get_key(form, "BBox")[1]
+    x0, y0, x1, y1 = map(float, raw.strip("[]").split())
+    dx, dy = x1 - x0, y1 - y0
+    # Map the raw, unrotated PDF box (including a nonzero CropBox origin)
+    # directly to the final sheet. PDF coordinates start at the bottom left.
+    if rotation == 90:
+        matrix = (0, -h / dx, w / dy, 0, x - y0 * w / dy, y + x1 * h / dx)
+    elif rotation == 180:
+        matrix = (-w / dx, 0, 0, -h / dy, x + x1 * w / dx, y + y1 * h / dy)
+    elif rotation == 270:
+        matrix = (0, h / dx, -w / dy, 0, x + y1 * w / dy, y - x0 * h / dx)
+    else:
+        matrix = (w / dx, 0, 0, h / dy, x - x0 * w / dx, y - y0 * h / dy)
+    doc.xref_set_key(form, "Matrix", "[1 0 0 1 0 0]")
+    command = " ".join(f"{value:.14f}" for value in matrix)
+    stream, = page.get_contents()
+    prefix = f"q\n{clip}{command} cm\n".encode("ascii")
+    doc.update_stream(stream, prefix + page.read_contents() + b"\nQ")
+    _copy_render_context(source, index, doc)
+
+
+def _verify_panel(
+    path, name, size_pt, source, clip, log_cb, rotation=0, *,
+    trim, mark_stream: bytes | None = None, mark_opacity: int | None = None, expected_jpeg=None,
+) -> None:
+    result = verify_pdf_output(
+        path, expected_size_pt=size_pt, vector_probe=True, expected_mark_stream=mark_stream,
+        expected_jpeg=expected_jpeg,
+        expected_mark_opacity=mark_opacity if mark_stream else None, expected_trim_pt=trim,
+    )
     if result.uniform:
         # A solid panel is valid if the entire source crop has that color.
         # The source was unrotated for placement in all modes.
@@ -330,13 +390,16 @@ def export_artboards_vector_uniform(
     cancel_check=None,
     verify_outputs: bool = True,
     output_plan: OutputPlan | None = None,
+    overlap_marks: bool = False,
+    overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
 ):
     fit_mode = str(fit_mode or "stretch").strip().lower()
     if fit_mode not in {"stretch", "width", "height"}:
         raise ValueError(f"Unsupported PDF Preserve fit mode: {fit_mode}")
     with ExitStack() as temporary_docs:
-        working_doc = src_doc
-        if not getattr(src_doc, "is_pdf", True):
+        jpeg = temporary_docs.enter_context(jpeg_for_export(src_doc))
+        working_doc = jpeg.as_pdf() if jpeg is not None else src_doc
+        if not getattr(working_doc, "is_pdf", True):
             # Match the native path in process_file before convert_to_pdf
             # silently reduces depth or changes transparent colors.
             path = getattr(src_doc, "name", None)
@@ -349,7 +412,8 @@ def export_artboards_vector_uniform(
                     bleed_mm=bleed_mm, overlap_mm=overlap_mm, overlap_mode=overlap_mode,
                     base_name=base_name, outdir=outdir, fit_mode=fit_mode, overwrite=overwrite,
                     cleanup_stale=cleanup_stale, cancel_check=cancel_check, verify_outputs=verify_outputs,
-                    log_cb=log_cb, output_plan=output_plan,
+                    log_cb=log_cb, output_plan=output_plan, overlap_marks=overlap_marks,
+                    overlap_mark_opacity=overlap_mark_opacity,
                 )
             stream = getattr(src_doc, "stream", None)
             if stream and stream[:8] == b"\x89PNG\r\n\x1a\n":
@@ -369,23 +433,16 @@ def export_artboards_vector_uniform(
         target_h_pt_requested = mm_to_pt(target_h_mm)
         final_paths = build_output_paths(outdir, base_name, len(panel_layout), "pdf", preserve_vectors=True)
 
-        if fit_mode == "stretch":
-            sx = (target_w_pt / float(src_rect.width)) if src_rect.width else 1.0
-            sy = (target_h_pt_requested / float(src_rect.height)) if src_rect.height else 1.0
-            target_h_pt = target_h_pt_requested
-            scale_log = [sx, sy]
-        elif fit_mode == "width":
-            scale = (target_w_pt / float(src_rect.width)) if src_rect.width else 1.0
-            target_h_pt = scale * float(src_rect.height)
-            sx = scale
-            sy = scale
-            scale_log = scale
-        else:
-            target_h_pt = target_h_pt_requested
-            scale = (target_h_pt / float(src_rect.height)) if src_rect.height else 1.0
-            sx = scale
-            sy = scale
-            scale_log = scale
+        aspect = jpeg.aspect if jpeg is not None else src_rect.width / src_rect.height
+        if math.isclose(aspect, target_w_pt / target_h_pt_requested, rel_tol=2e-7):
+            aspect = target_w_pt / target_h_pt_requested
+        target_h_pt = target_w_pt / aspect if fit_mode == "width" else target_h_pt_requested
+        artwork_width = target_h_pt * aspect if fit_mode == "height" else target_w_pt
+        if fit_mode == "height" and overlap_marks and overlap_mark_opacity:
+            check_height_fit_marks(panel_layout, bleed_eff, artwork_width)
+        sx = artwork_width / src_rect.width
+        sy = target_h_pt / src_rect.height
+        scale_log = [sx, sy] if fit_mode == "stretch" else sx
 
         log_event(
             structured_logger,
@@ -405,31 +462,6 @@ def export_artboards_vector_uniform(
             printable_page(working_doc, page_index, unrotate=True)
         )
 
-        if fit_mode == "stretch":
-            _export_artboards_vector_stretch_from_master(
-                src_doc=working_doc,
-                page_index=page_index,
-                src_rect=src_rect,
-                panel_layout=panel_layout,
-                target_w_pt=target_w_pt,
-                target_h_pt=target_h_pt,
-                target_w_mm=target_w_mm,
-                target_h_mm=target_h_mm,
-                base_name=base_name,
-                outdir=outdir,
-                sx=sx,
-                sy=sy,
-                log_cb=log_cb,
-                structured_logger=structured_logger,
-                final_paths=final_paths,
-                overwrite=overwrite,
-                cleanup_stale=cleanup_stale,
-                cancel_check=cancel_check,
-                verify_outputs=verify_outputs,
-                rotation=rotation,
-                output_plan=output_plan,
-            )
-            return final_paths
 
         to_source = _to_source(src_rect, working_doc[page_index].rect, rotation)
         with StagedOutputSet(
@@ -468,138 +500,39 @@ def export_artboards_vector_uniform(
 
                 out = fitz.open()
                 try:
-                    out_page = out.new_page(width=w_t, height=h_t)
-                    force_page_boxes(out_page)
-                    out_page.show_pdf_page(
-                        out_page.rect, working_doc, page_index, clip=clip_src, rotate=-rotation, keep_proportion=True
+                    trim = finished_trim_box(w_t, h_t, bleed_eff, first=idx == 0, last=idx == len(panel_layout) - 1)
+                    if jpeg is not None:
+                        out_page = jpeg.place(out, w_t, h_t, trim, left=x0_t, artwork_width=artwork_width)
+                    else:
+                        out_page = out.new_page(width=w_t, height=h_t)
+                        _place_pdf_panel(
+                            out_page, working_doc, page_index, w_t, h_t, trim, rotation,
+                            x0_t, artwork_width,
+                        )
+                    marks = panel_marks(
+                        panel_layout, idx, bleed_eff, enabled=overlap_marks, opacity_percent=overlap_mark_opacity,
                     )
-                    _copy_render_context(working_doc, page_index, out)
+                    mark_stream = draw_pdf_marks(out_page, marks)
+                    spec = jpeg.verification_spec(out_page, output_plan) if jpeg is not None and verify_outputs else None
                     out_name = final_paths[idx].name
                     out.save(outputs.stage_paths[idx])
                 finally:
                     out.close()
 
                 if verify_outputs:
+                    outputs.snapshot_for_verification(outputs.stage_paths[idx], cancel_check=cancel_check)
                     _verify_panel(
-                        outputs.stage_paths[idx], out_name, (w_t, h_t), working_doc[page_index], clip_src, log_cb, rotation
+                        outputs.stage_paths[idx], out_name, (w_t, h_t), working_doc[page_index], clip_src, log_cb, rotation,
+                        trim=trim, mark_stream=mark_stream, mark_opacity=overlap_mark_opacity,
+                        expected_jpeg=spec,
                     )
 
                 if log_cb:
                     log_cb(
                         f"[CROP] {out_name} (PDF PRESERVE {fit_mode.upper()}): x=[{pt_to_mm(x0_t):.3f},{pt_to_mm(x1_t):.3f}] mm  "
-                        f"w={pt_to_mm(w_t):.3f} mm  h={pt_to_mm(h_t):.3f} mm  scale={sx:.6f}"
+                        f"w={pt_to_mm(w_t):.3f} mm  h={pt_to_mm(h_t):.3f} mm  scale={sx:.6f} x {sy:.6f}"
                     )
             if cancel_check and cancel_check():
                 raise ExportCancelled("Export cancelled.")
             outputs.commit(cancel_check=cancel_check)
         return final_paths
-
-
-def _export_artboards_vector_stretch_from_master(
-    src_doc,
-    page_index: int,
-    src_rect,
-    panel_layout,
-    target_w_pt: float,
-    target_h_pt: float,
-    target_w_mm: float,
-    target_h_mm: float,
-    base_name: str,
-    outdir: Path,
-    sx: float,
-    sy: float,
-    log_cb=None,
-    structured_logger: logging.Logger | None = None,
-    final_paths: list[Path] | None = None,
-    overwrite: bool = False,
-    cleanup_stale: bool = False,
-    cancel_check=None,
-    verify_outputs: bool = True,
-    rotation: int = 0,
-    output_plan: OutputPlan | None = None,
-) -> None:
-    """
-    Vector stretch pipeline:
-    1. Place the whole source page onto a full-size target master page with
-       keep_proportion=False, applying the global X/Y stretch once.
-    2. Clip each panel from that stretched master coordinate space.
-
-    This mirrors the raster mental model: resize the whole artwork first, then
-    dissect it into artboards.
-    """
-    final_paths = final_paths or build_output_paths(outdir, base_name, len(panel_layout), "pdf", preserve_vectors=True)
-    master = fitz.open()
-    try:
-        master_page = master.new_page(width=target_w_pt, height=target_h_pt)
-        force_page_boxes(master_page)
-        master_page.show_pdf_page(master_page.rect, src_doc, page_index, rotate=-rotation, keep_proportion=False)
-        _copy_render_context(src_doc, page_index, master)
-        if verify_outputs:
-            # Compare with the prepared source, so a failed first placement
-            # cannot become the reference for every subsequent panel.
-            source_page = src_doc[page_index]
-            target = fitz.Rect(0, 0, target_w_pt, target_h_pt)
-            to_source = _to_source(target, source_page.rect, rotation)
-
-        log_event(
-            structured_logger,
-            logging.INFO,
-            "vector_stretch_master_created",
-            target_size_mm=[target_w_mm, target_h_mm],
-            target_size_pt=[target_w_pt, target_h_pt],
-            scale_factor=[sx, sy],
-            source_clip_pt=[src_rect.x0, src_rect.y0, src_rect.x1, src_rect.y1],
-        )
-
-        with StagedOutputSet(
-            final_paths, overwrite=overwrite, cleanup_stale=cleanup_stale, plan=output_plan
-        ) as outputs:
-            for idx, panel in enumerate(panel_layout):
-                if cancel_check and cancel_check():
-                    raise ExportCancelled("Export cancelled.")
-                left_mm = panel.outer_left
-                right_mm = panel.outer_right
-                x0_t = mm_to_pt(left_mm)
-                x1_t = mm_to_pt(right_mm)
-                w_t = x1_t - x0_t
-                h_t = target_h_pt
-                master_clip = fitz.Rect(x0_t, 0.0, x1_t, target_h_pt)
-
-                log_event(
-                    structured_logger,
-                    logging.INFO,
-                    "vector_stretch_panel_clip",
-                    panel=idx + 1,
-                    crop_rect_mm=[left_mm, 0.0, right_mm, target_h_mm],
-                    master_clip_pt=[master_clip.x0, master_clip.y0, master_clip.x1, master_clip.y1],
-                    output_size_pt=[w_t, h_t],
-                    scale_factor=[sx, sy],
-                )
-
-                out = fitz.open()
-                try:
-                    out_page = out.new_page(width=w_t, height=h_t)
-                    force_page_boxes(out_page)
-                    out_page.show_pdf_page(out_page.rect, master, 0, clip=master_clip, keep_proportion=False)
-                    _copy_render_context(master, 0, out)
-                    out_name = final_paths[idx].name
-                    out.save(outputs.stage_paths[idx])
-                finally:
-                    out.close()
-
-                if verify_outputs:
-                    _verify_panel(
-                        outputs.stage_paths[idx], out_name, (w_t, h_t), source_page,
-                        master_clip * to_source, log_cb, rotation,
-                    )
-
-                if log_cb:
-                    log_cb(
-                        f"[CROP] {out_name} (PDF PRESERVE STRETCH): x=[{pt_to_mm(x0_t):.3f},{pt_to_mm(x1_t):.3f}] mm  "
-                        f"w={pt_to_mm(w_t):.3f} mm  h={pt_to_mm(h_t):.3f} mm  sx={sx:.6f} sy={sy:.6f}"
-                    )
-            if cancel_check and cancel_check():
-                raise ExportCancelled("Export cancelled.")
-            outputs.commit(cancel_check=cancel_check)
-    finally:
-        master.close()

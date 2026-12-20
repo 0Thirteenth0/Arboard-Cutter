@@ -19,6 +19,8 @@ from time import monotonic
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import NamedTuple
 
+import pymupdf as fitz
+
 # Optional drag-and-drop support
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -28,11 +30,6 @@ except ImportError:
     BaseTk = tk.Tk
     DND_AVAILABLE = False
     DND_FILES = None
-
-try:
-    import pymupdf as fitz
-except ImportError:  # PyMuPDF before the pymupdf import name was introduced.
-    import fitz  # type: ignore
 
 from src.artboard_cutter_core.color_management import (
     ICC_MODES,
@@ -55,8 +52,10 @@ from src.artboard_cutter_core.jobs import (
 )
 from src.artboard_cutter_core.layout import (
     MAX_PANELS,
+    PanelWidthText,
     artwork_scale,
     compute_preview_page_height,
+    format_panel_label,
     format_panel_widths,
 )
 from src.artboard_cutter_core.layout import (
@@ -95,6 +94,15 @@ from src.artboard_cutter_core.output_io import (
     find_duplicate_paths,
     protect_sources,
 )
+from src.artboard_cutter_core.overlap_marks import (
+    DEFAULT_MARK_OPACITY,
+    mark_length_mm,
+    mark_strokes,
+    panel_marks,
+    parse_mark_opacity,
+    raster_mark_ranges,
+)
+from src.artboard_cutter_core.pdf_io import checked_png_page
 from src.artboard_cutter_core.pdf_io import force_page_boxes as core_force_page_boxes
 from src.artboard_cutter_core.pdf_io import open_pdf_robust as core_open_pdf_robust
 from src.artboard_cutter_core.preflight import (
@@ -112,6 +120,10 @@ from src.artboard_cutter_core.profiles import (
 )
 from src.artboard_cutter_core.profiles import (
     validate_output_name as core_validate_output_name,
+)
+from src.artboard_cutter_core.raster_export import (
+    choose_safe_raster_dpi,
+    render_dimensions,
 )
 from src.artboard_cutter_core.raster_export import (
     export_artboards_streaming_from_src as core_export_raster,
@@ -176,7 +188,7 @@ from src.artboard_cutter_core.workflow import PendingExportJob, ProfileExportVal
 
 # Optional: ImageTk for drawing preview images on Canvas
 try:
-    from PIL import ImageTk  # type: ignore
+    from PIL import ImageColor, ImageTk  # type: ignore
     IMAGE_TK_AVAILABLE = True
 except ImportError:
     IMAGE_TK_AVAILABLE = False
@@ -253,6 +265,8 @@ def export_artboards_streaming_from_src(
     export_fmt: str = "pdf",
     log_cb=None,
     overlap_mode="Shared",
+    overlap_marks: bool = False,
+    overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
 ):
     return core_export_raster(
         src_doc,
@@ -266,6 +280,8 @@ def export_artboards_streaming_from_src(
         dpi,
         export_fmt,
         log_cb=log_cb,
+        overlap_marks=overlap_marks,
+        overlap_mark_opacity=overlap_mark_opacity,
     )
 
 # Vector (uniform) path with fit mode (unchanged)
@@ -280,6 +296,8 @@ def export_artboards_vector_uniform(
     fit_mode: str = "height",  # "height" or "width"
     log_cb=None,
     overlap_mode="Shared",
+    overlap_marks: bool = False,
+    overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
 ):
     return core_export_vector(
         src_doc,
@@ -292,6 +310,8 @@ def export_artboards_vector_uniform(
         outdir,
         fit_mode,
         log_cb=log_cb,
+        overlap_marks=overlap_marks,
+        overlap_mark_opacity=overlap_mark_opacity,
     )
 
 def process_file(
@@ -318,6 +338,8 @@ def process_file(
     verify_outputs: bool = True,
     log_cb=None,
     output_plan: OutputPlan | None = None,
+    overlap_marks: bool = False,
+    overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
 ):
     return core_process_file(
         file_path,
@@ -327,6 +349,8 @@ def process_file(
             height_mm=height_mm,
             overlap_mm=overlap_mm,
             overlap_mode=overlap_mode_key(overlap_mode),
+            overlap_marks=overlap_marks,
+            overlap_mark_opacity=overlap_mark_opacity,
             dpi=dpi,
             output_root=output_root,
             export_fmt=export_fmt,
@@ -562,6 +586,8 @@ class App(BaseTk):
             bleed_mm=self.bleed_var.get(),
             overlap_mm=self.overlap_var.get(),
             overlap_mode=self.overlap_mode_var.get(),
+            overlap_marks=self.overlap_marks_var.get(),
+            overlap_mark_opacity=self.overlap_mark_opacity_var.get(),
             dpi=self.dpi_var.get(),
             color_mode=self.color_mode_var.get(),
             export_format=self.format_var.get(),
@@ -773,10 +799,13 @@ class App(BaseTk):
         self._disable_combobox_wheel_changes()
 
         self.widths_var.trace_add("write", self._on_widths_changed)
+        self.panel_count_var.trace_add("write", self._on_panel_count_changed)
         self.height_var.trace_add("write", self._on_height_changed)
         self.bleed_var.trace_add("write", self._on_profile_setting_changed)
         self.overlap_var.trace_add("write", self._on_profile_setting_changed)
         self.overlap_mode_var.trace_add("write", self._on_profile_setting_changed)
+        self.overlap_marks_var.trace_add("write", self._on_profile_setting_changed)
+        self.overlap_mark_opacity_var.trace_add("write", self._on_profile_setting_changed)
         self.dpi_var.trace_add("write", self._on_profile_setting_changed)
         self.color_mode_var.trace_add("write", self._on_profile_setting_changed)
         self.icc_mode_var.trace_add("write", self._on_profile_setting_changed)
@@ -1222,6 +1251,7 @@ class App(BaseTk):
         self._section_heading(side, "Panel layout", "panels")
         row = self._inspector_row(side, "Panels")
         self.panel_count_var = tk.StringVar(value="1")
+        self._width_count = 1
         self.panel_count_spin = ttk.Spinbox(
             row, from_=1, to=MAX_PANELS, textvariable=self.panel_count_var, width=4,
             justify="center", style="PanelCount.TSpinbox",
@@ -1234,11 +1264,24 @@ class App(BaseTk):
         self.panel_count_spin.bind("<Return>", lambda _event: self.set_panel_count_button.invoke())
         self.panel_count_spin.bind("<Control-Return>", self._export_from_panel_count)
         row = self._inspector_row(side, "Widths (mm)")
+        self._panel_widths = PanelWidthText()
+        self._width_edit = None
+        self._width_undo = deque(maxlen=32)
+        self._width_redo = deque(maxlen=32)
         self.widths_var = tk.StringVar()
-        self.widths_entry = ttk.Entry(row, textvariable=self.widths_var, width=10)
+        self.widths_entry = ttk.Entry(
+            row, textvariable=self.widths_var, width=10, validate="key",
+            validatecommand=(self.register(self._capture_width_edit), "%i", "%P"),
+        )
+        self.widths_entry.bind("<<Undo>>", lambda _: self._restore_width_edit(self._width_undo, self._width_redo))
+        self.widths_entry.bind("<<Redo>>", lambda _: self._restore_width_edit(self._width_redo, self._width_undo))
+        self.widths_entry.bind("<<Copy>>", lambda _: self._copy_widths(cut=False))
+        self.widths_entry.bind("<<Cut>>", lambda _: self._copy_widths(cut=True))
+        self.widths_entry.bind("<<Paste>>", self._paste_widths)
         self.widths_entry.pack(side="left", fill="x", expand=True)
         row = self._inspector_row(side, "Height (mm)")
         self.height_var = tk.StringVar()
+        self._height_exact = ""
         self.height_entry = ttk.Entry(row, textvariable=self.height_var, width=6)
         self.height_entry.pack(side="left", fill="x", expand=True)
         self.reset_size_button = self._button(row, "Reset size", self.on_reset_size, style="Tool.TButton")
@@ -1262,6 +1305,20 @@ class App(BaseTk):
         self.overlap_mode_shared.pack(side="left", padx=(0, 10))
         self.overlap_mode_left.pack(side="left")
         self._settings_widgets.extend([self.overlap_mode_shared, self.overlap_mode_left])
+        marks_row = self._inspector_row(side, "Overlap marks")
+        self.overlap_marks_var = tk.BooleanVar(value=self._settings.overlap_marks)
+        self.overlap_marks_toggle = ttk.Checkbutton(
+            marks_row, text="Overlap marks", variable=self.overlap_marks_var, style="Switch.TCheckbutton",
+        )
+        self.overlap_marks_toggle.pack(side="left")
+        self.overlap_mark_opacity_var = tk.StringVar(value=self._settings.overlap_mark_opacity)
+        ttk.Label(marks_row, text="Opacity (%)", style="Field.TLabel").pack(side="left", padx=(8, 6))
+        self.overlap_mark_opacity_spin = ttk.Spinbox(
+            marks_row, from_=0, to=100, increment=1, textvariable=self.overlap_mark_opacity_var,
+            width=4, justify="center", style="PanelCount.TSpinbox",
+        )
+        self.overlap_mark_opacity_spin.pack(side="left", fill="x", expand=True)
+        self._settings_widgets.extend([self.overlap_marks_toggle, self.overlap_mark_opacity_spin])
 
 
     def _build_output_controls(self, side):
@@ -1583,6 +1640,8 @@ class App(BaseTk):
             "bleed_mm": self.bleed_var.get(),
             "overlap_mm": self.overlap_var.get(),
             "overlap_mode": self.overlap_mode_var.get(),
+            "overlap_marks": str(self.overlap_marks_var.get()),
+            "overlap_mark_opacity": self.overlap_mark_opacity_var.get(),
             "dpi": self.dpi_var.get(),
             "color_mode": self.color_mode_var.get(),
             "export_format": self.format_var.get(),
@@ -1608,6 +1667,8 @@ class App(BaseTk):
             self.bleed_var.set(preset.get("bleed_mm", "0"))
             self.overlap_var.set(preset.get("overlap_mm", "0"))
             self.overlap_mode_var.set(normalize_overlap_mode(preset.get("overlap_mode", "Shared")))
+            self.overlap_marks_var.set(preset.get("overlap_marks") == "True")
+            self.overlap_mark_opacity_var.set(preset.get("overlap_mark_opacity", str(DEFAULT_MARK_OPACITY)))
             self.dpi_var.set(preset.get("dpi", "150"))
             self.color_mode_var.set(preset.get("color_mode", "RGB"))
             self.format_var.set(preset.get("export_format", "PDF"))
@@ -1680,6 +1741,8 @@ class App(BaseTk):
             "bleed_mm": self.bleed_var.get(),
             "overlap_mm": self.overlap_var.get(),
             "overlap_mode": self.overlap_mode_var.get(),
+            "overlap_marks": self.overlap_marks_var.get(),
+            "overlap_mark_opacity": self.overlap_mark_opacity_var.get(),
             "dpi": self.dpi_var.get(),
             "color_mode": self.color_mode_var.get(),
             "export_format": self.format_var.get(),
@@ -2336,6 +2399,8 @@ class App(BaseTk):
     def _sync_format_controls(self):
         if not hasattr(self, "format_combo"):
             return
+        can_edit_marks = self._settings_enabled and not self._export_running and self.overlap_marks_var.get()
+        self.overlap_mark_opacity_spin.configure(state="normal" if can_edit_marks else "disabled")
         preserve = core_is_pdf_preserve_mode(self.export_mode_var.get())
         if preserve:
             self._raster_rows.pack_forget()
@@ -2393,8 +2458,10 @@ class App(BaseTk):
             self.bleed_var.set(profile.bleed_mm)
             self.overlap_var.set(profile.overlap_mm)
             self.overlap_mode_var.set(normalize_overlap_mode(profile.overlap_mode))
-            self.widths_var.set(profile.panel_widths)
-            self.height_var.set(profile.height_mm)
+            self.overlap_marks_var.set(profile.overlap_marks)
+            self.overlap_mark_opacity_var.set(profile.overlap_mark_opacity)
+            self._show_panel_widths(profile.panel_widths)
+            self._show_height(profile.height_mm)
             self.dpi_var.set(profile.dpi)
             self.color_mode_var.set(profile.color_mode)
             self.icc_mode_var.set(profile.icc_mode)
@@ -2404,10 +2471,8 @@ class App(BaseTk):
             self.export_mode_var.set(profile.export_mode)
             self.preserve_vectors_var.set(profile.preserve_vectors)
             self.fit_mode_var.set(profile.vector_fit_mode)
-            try:
-                self.panel_count_var.set(str(len(parse_widths_list(profile.panel_widths))))
-            except ValueError:
-                self.panel_count_var.set("1")
+            if profile.pending_panel_count is not None:
+                self.panel_count_var.set(profile.pending_panel_count)
             self._src_w_mm = profile.original_width_mm
             self._src_h_mm = profile.original_height_mm
             self._src_ar = (self._src_w_mm / self._src_h_mm) if self._src_w_mm and self._src_h_mm else None
@@ -2437,8 +2502,10 @@ class App(BaseTk):
                     with (
                         open_pdf_robust(p) as doc,
                         printable_page(doc, page_index) as (print_doc, print_index),
+                        checked_png_page(
+                            print_doc.load_page(print_index), p, lambda: request != self._preview_request,
+                        ) as (page, _),
                     ):
-                        page = print_doc.load_page(print_index)
                         rect = page.rect
                         source = SourcePage.from_page(revision, page, doc.page_count)
                         if PIL_AVAILABLE:
@@ -2451,6 +2518,9 @@ class App(BaseTk):
                     check_source(p, revision, check_content=False)
                     request.source = source
                 error = None
+            except ExportCancelled:
+                # A newer preview superseded this request during PNG validation.
+                return
             except Exception as exc:
                 _logger.exception("Preview worker failed for %s, page %d", p, page_index + 1)
                 image = None
@@ -2469,11 +2539,13 @@ class App(BaseTk):
         if not profile:
             return
         previous = replace(profile)
-        profile.panel_widths = self.widths_var.get()
-        profile.height_mm = self.height_var.get()
+        profile.panel_widths = self._panel_widths.exact
+        profile.height_mm = self._height_exact
         profile.bleed_mm = self.bleed_var.get()
         profile.overlap_mm = self.overlap_var.get()
         profile.overlap_mode = normalize_overlap_mode(self.overlap_mode_var.get())
+        profile.overlap_marks = self.overlap_marks_var.get()
+        profile.overlap_mark_opacity = self.overlap_mark_opacity_var.get()
         profile.dpi = self.dpi_var.get()
         profile.color_mode = self.color_mode_var.get()
         profile.icc_mode = self.icc_mode_var.get()
@@ -2498,31 +2570,131 @@ class App(BaseTk):
         self._loading_profile = True
         self._syncing = True
         try:
-            self.widths_var.set(profile.panel_widths)
-            self.height_var.set(profile.height_mm)
+            self._show_panel_widths(profile.panel_widths)
+            self._show_height(profile.height_mm)
         finally:
             self._syncing = False
             self._loading_profile = False
         self._update_profile_row(self._active_iid)
         self._schedule_recovery_save()
         self._update_preview()
-    # ---------- Aspect sync (preserve vectors) ----------
-    def _on_widths_changed(self, *_):
+
+    def _show_panel_widths(self, text):
+        self._width_undo.clear()
+        self._width_redo.clear()
+        self._width_edit = None
+        self._panel_widths = PanelWidthText.from_saved(text)
+        self.widths_var.set(self._panel_widths.display)
+
+    def _capture_width_edit(self, index, proposed):
+        # A variable trace alone cannot distinguish deletion of the first
+        # or last in a run of identical labels.
+        self._width_edit = (int(index), proposed)
+        return True
+
+    def _restore_width_edit(self, history, reverse):
+        if history and self.widths_entry.instate(["!disabled"]):
+            reverse.append(self._panel_widths)
+            self._panel_widths = history.pop()
+            self.widths_var.set(self._panel_widths.display)
+            self.widths_entry.icursor("end")
+        return "break"
+
+    def _copy_widths(self, *, cut):
+        entry = self.widths_entry
+        if entry.selection_present():
+            first, last = entry.index("sel.first"), entry.index("sel.last")
+            text = self._panel_widths.selection(first, last)
+            try:
+                entry.clipboard_clear()
+                entry.clipboard_append(text)
+            except tk.TclError:
+                self.status_var.set("Could not copy panel widths.")
+                return "break"
+            if cut and entry.instate(["!disabled"]):
+                entry.delete(first, last)
+        return "break"
+
+    def _paste_widths(self, _event):
+        entry = self.widths_entry
+        if entry.instate(["disabled"]):
+            return "break"
         try:
-            count = len(parse_widths_list(self.widths_var.get()))
+            text = entry.clipboard_get()
+        except tk.TclError:
+            return "break"
+        if not text:
+            return "break"
+        if entry.selection_present():
+            first, last = entry.index("sel.first"), entry.index("sel.last")
+        else:
+            first = last = entry.index("insert")
+        current = self._panel_widths
+        if first == 0 and last == entry.index("end"):
+            # Clipboard values are authoritative even when two layouts have
+            # identical rounded labels. Copy already carries exact values.
+            updated = PanelWidthText.from_saved(text)
+            cursor = "end"
+        else:
+            # Native Tk replacement sends separate delete and insert events.
+            # Apply both to the spans before committing one edit to history.
+            prefix, suffix = current.display[:first], current.display[last:]
+            remaining = current.edited(prefix + suffix, index=first)
+            updated = remaining.edited(prefix + text + suffix, index=first)
+            cursor = first + len(text)
+        if updated != current:
+            self._record_width_edit(updated)
+            self.widths_var.set(self._panel_widths.display)
+        entry.selection_clear()
+        entry.icursor(cursor)
+        return "break"
+
+    def _record_width_edit(self, updated):
+        self._width_undo.append(self._panel_widths)
+        self._panel_widths = updated
+        self._width_redo.clear()
+
+    def _on_widths_changed(self, *_):
+        text = self.widths_var.get()
+        edit, self._width_edit = self._width_edit, None
+        if text != self._panel_widths.display:
+            if edit is None or edit[1] != text or edit[0] < 0:
+                self._width_undo.clear()
+                self._width_redo.clear()
+                self._panel_widths = PanelWidthText(text, text)
+            elif (
+                not self._panel_widths.display and len(text) > 1
+                and self._width_undo and text == self._width_undo[-1].display
+            ):
+                # Preserve exact splits on direct reinsertion of cleared labels.
+                self._record_width_edit(self._width_undo[-1])
+            else:
+                self._record_width_edit(self._panel_widths.edited(text, index=edit[0]))
+        try:
+            self._width_count = len(parse_widths_list(self._panel_widths.exact))
         except ValueError:
             # The text may be incomplete while the user is typing.
-            self.panel_count_var.set("")
-        else:
-            self.panel_count_var.set(str(count))
+            self._width_count = None
+        self.panel_count_var.set("" if self._width_count is None else str(self._width_count))
         self._save_selected_profile_settings()
-        if self._preview_edge_drag and self.widths_var.get() == self._preview_edge_drag["expected_widths"]:
+        if self._preview_edge_drag and self._panel_widths.exact == self._preview_edge_drag["expected_widths"]:
             # Keep each edit in the job, but paint just the latest seam position.
             self._queue_preview_frame()
             return
         self._update_preview()
 
+    def _show_height(self, text):
+        self._height_exact = text
+        try:
+            height = float(text)
+        except ValueError:
+            height = math.nan
+        self.height_var.set(format_panel_label(height) if math.isfinite(height) else text)
+
     def _on_height_changed(self, *_):
+        if self._loading_profile:
+            return
+        self._height_exact = self.height_var.get()
         self._save_selected_profile_settings()
         self._update_preview()
 
@@ -2644,7 +2816,7 @@ class App(BaseTk):
     def _seam_layout(self):
         return (
             self._active_iid,
-            self.height_var.get(),
+            self._height_exact,
             self.bleed_var.get(),
             self.overlap_var.get(),
             self.overlap_mode_var.get(),
@@ -2656,14 +2828,14 @@ class App(BaseTk):
         if not target or self._active_iid not in self._profiles:
             return None
         try:
-            widths = parse_widths_list(self.widths_var.get())
+            widths = parse_widths_list(self._panel_widths.exact)
             overlap = self.overlap_var.get().strip()
             overlap = (2 * float(self.bleed_var.get())) if overlap == "" else float(overlap)
         except ValueError:
             return None
         self._preview_edge_drag = {
             "layout": self._seam_layout(),
-            "expected_widths": self.widths_var.get(),
+            "expected_widths": self._panel_widths.exact,
             "edge_index": target["edge_index"],
             "start_x": event.x,
             "scale": self._preview_view["scale"],
@@ -2679,7 +2851,7 @@ class App(BaseTk):
             return None
         # Imports can switch the selection and keyboard edits can replace
         # this layout between two mouse events.
-        if drag["layout"] != self._seam_layout() or drag["expected_widths"] != self.widths_var.get():
+        if drag["layout"] != self._seam_layout() or drag["expected_widths"] != self._panel_widths.exact:
             self._cancel_seam_drag()
             return "break"
         delta_mm = (event.x - drag["start_x"]) / drag["scale"]
@@ -2694,7 +2866,7 @@ class App(BaseTk):
         except (ValueError, IndexError):
             return "break"
         drag["expected_widths"] = format_panel_widths(widths)
-        self.widths_var.set(drag["expected_widths"])
+        self._show_panel_widths(drag["expected_widths"])
         return "break"
 
     def _preview_left_release(self, _event=None):
@@ -2716,12 +2888,21 @@ class App(BaseTk):
     def _highlight_seam(self, index):
         if index == self._hover_seam:
             return
-        if self._hover_seam is not None:
-            self.preview_canvas.itemconfigure(f"seam_{self._hover_seam}", width=1)
         self._hover_seam = index
-        if index is not None:
-            self.preview_canvas.itemconfigure(f"seam_{index}", width=round(3 * self._ui_scale))
+        self._draw_active_seam(index)
         self.preview_canvas.configure(cursor="sb_h_double_arrow" if index is not None else "")
+
+    def _draw_active_seam(self, index):
+        cv = self.preview_canvas
+        cv.delete("active_seam")
+        view = self._preview_view
+        if index is None or not view or index >= len(self._preview_edge_targets):
+            return
+        x = view["x0"] + self._preview_edge_targets[index]["x_mm"] * view["scale"]
+        y = view["y0"]
+        cv.create_line(x, y, x, y + view["page_h_mm"] * view["scale"],
+                       fill=self._theme_tokens["preview_panel"], width=round(3 * self._ui_scale),
+                       tags="active_seam")
 
     def _preview_leave(self, _event=None):
         if not self._preview_edge_drag:
@@ -2731,43 +2912,69 @@ class App(BaseTk):
         if self._export_running or not self._profiles.get(self._active_iid):
             return
         try:
-            widths = parse_widths_list(self.widths_var.get())
+            widths = parse_widths_list(self._panel_widths.exact)
             widths = core_add_evenly_distributed_panel(widths)
         except ValueError as exc:
             messagebox.showerror("Cannot add panel", str(exc))
             return
-        self.widths_var.set(format_panel_widths(widths))
+        self._show_panel_widths(format_panel_widths(widths))
         self._save_selected_profile_settings()
         self._update_preview()
+
+    def _on_panel_count_changed(self, *_):
+        if self._loading_profile or self._export_running:
+            return
+        profile = self._profiles.get(self._active_iid)
+        if not profile:
+            return
+        text = self.panel_count_var.get()
+        try:
+            count = int(text)
+        except ValueError:
+            count = None
+        pending = text if count != self._width_count else None
+        if profile.pending_panel_count != pending:
+            profile.pending_panel_count = pending
+            self._schedule_recovery_save()
+
+    def _panel_counts_ready(self, iids):
+        for iid in iids:
+            profile = self._profiles[iid]
+            if profile.pending_panel_count is None:
+                continue
+            # Return to the affected row without changing which jobs are checked.
+            if iid != self._active_iid:
+                self.files_tree.selection_set(iid)
+                self.files_tree.focus(iid)
+                self.files_tree.see(iid)
+                self.on_tree_select()
+            msg = f"{profile.file_name} has an unapplied panel count. Use Set to redistribute widths before exporting."
+            self.status_var.set(msg)
+            messagebox.showerror("Check panel count", msg)
+            return False
+        return True
 
     def _export_from_panel_count(self, _event):
         # The spinbox's plain Return binding redistributes the widths. Consume
         # Ctrl+Return here so neither Set nor the window binding also runs.
-        if self._settings_enabled and not self._export_running:
-            try:
-                matches = 0 < int(self.panel_count_var.get()) == len(parse_widths_list(self.widths_var.get()))
-            except ValueError:
-                matches = False
-            if not matches:
-                messagebox.showerror(
-                    "Check panel count",
-                    "The panel count must match the widths. Use Set to redistribute widths before exporting.",
-                )
-            else:
-                self.start_export_button.invoke()
+        selected = (iid for iid, profile in self._profiles.items() if profile.selected)
+        if self._settings_enabled and not self._export_running and self._panel_counts_ready(selected):
+            self.start_export_button.invoke()
         return "break"
 
     def on_set_panel_count(self):
         if self._export_running or not self._profiles.get(self._active_iid):
             return
         try:
-            widths = parse_widths_list(self.widths_var.get())
+            widths = parse_widths_list(self._panel_widths.exact)
+            if not widths or any(width <= 0 for width in widths):
+                raise ValueError("Panel widths must contain only positive numbers.")
             count = int(self.panel_count_var.get())
             redistributed = core_redistribute_panel_widths(sum(widths), count)
         except ValueError as exc:
             messagebox.showerror("Cannot set panel count", str(exc))
             return
-        self.widths_var.set(format_panel_widths(redistributed))
+        self._show_panel_widths(format_panel_widths(redistributed))
         self._save_selected_profile_settings()
         self._update_preview()
 
@@ -2781,6 +2988,38 @@ class App(BaseTk):
         if visible != self._summary.get():
             self._summary.set(visible)
 
+    def _preview_marks(self, panels, bleed, overlap, page_height, preserve):
+        if not self.overlap_marks_var.get():
+            return 0, ""
+        try:
+            opacity = parse_mark_opacity(self.overlap_mark_opacity_var.get())
+        except ValueError:
+            return 0, "Enter opacity 0–100%"
+        if not opacity:
+            return 0, "Marks off (0%)"
+        if len(panels) < 2:
+            return 0, "Marks need 2+ panels"
+        if not bleed or not overlap:
+            return 0, "Marks need bleed and overlap"
+        fmt = self.format_var.get().strip().lower()
+        if not preserve and fmt != "pdf":
+            # Every panel has the same height, so only the widest panel
+            # can limit the effective DPI for the entire artwork.
+            size = mm_to_pt(max(p.outer_width for p in panels)), mm_to_pt(page_height)
+            jpeg = fmt in ("jpg", "jpeg")
+            try:
+                dpi = int(self.dpi_var.get())
+                if dpi <= 0:
+                    return 0, "Check DPI for marks"
+                if jpeg:
+                    dpi, _ = choose_safe_raster_dpi([size], dpi, self.color_mode_var.get(), fmt, layout=panels)
+                _, height = render_dimensions(*size, dpi)
+                if not raster_mark_ranges(bleed, page_height, height, jpeg=jpeg):
+                    return 0, "Marks skipped · Increase bleed or DPI"
+            except (ValueError, OverflowError):
+                return 0, "Check size and DPI for marks"
+        return opacity, f"Marks {fmt_mm(mark_length_mm(bleed))} mm at {opacity}%"
+
     def _update_preview(self, *_, interactive=False):
         if self._loading_profile:
             return  # Profile and preset loading each issue one complete redraw.
@@ -2793,12 +3032,12 @@ class App(BaseTk):
             bleed = float(self.bleed_var.get())
             overlap = self.overlap_var.get().strip()
             overlap = (2 * bleed) if overlap == "" else float(overlap)
-            height = float(self.height_var.get())
+            height = float(self._height_exact)
         except ValueError:
             # Let the same validation handle missing, malformed and nonfinite values.
             bleed = overlap = height = math.nan
         try:
-            widths = parse_widths_list(self.widths_var.get())
+            widths = parse_widths_list(self._panel_widths.exact)
         except ValueError as exc:
             self._set_preview_summary(f"Invalid panel widths: {exc}")
             if hasattr(self, "preview_canvas"):
@@ -2842,7 +3081,7 @@ class App(BaseTk):
             self._preview_view = None
             self._preview_edge_targets = []
             return
-        panel_layout, total_w, overlap = compute_panel_layout(widths, bleed_eff, overlap, overlap_mode)
+        panel_layout, total_w, overlap = core_compute_panel_layout(widths, bleed_eff, overlap, overlap_mode)
         n = len(panel_layout)
         fit_mode = "stretch"
         pv = core_is_pdf_preserve_mode(self.export_mode_var.get())
@@ -2857,6 +3096,9 @@ class App(BaseTk):
         scale_text = ""
         details = f"Bleed {fmt_mm(bleed_eff)} / Overlap {fmt_mm(overlap)} {overlap_mode}"
         parts = [f"{w_txt} × {h_txt} mm", f"{n} {'panel' if n == 1 else 'panels'}"]
+        mark_opacity, marks_note = self._preview_marks(panel_layout, bleed_eff, overlap, page_h, pv)
+        if marks_note:
+            parts.append(marks_note)
         if self._src_w_mm and self._src_h_mm and self._src_w_mm > 0 and self._src_h_mm > 0 and height > 0:
             try:
                 sx, sy, stretched = artwork_scale(widths, height, bleed_eff, self._src_w_mm, self._src_h_mm)
@@ -2874,6 +3116,8 @@ class App(BaseTk):
                 parts.append(f"Scale {sx:.1%}")
         if self.preview_canvas.winfo_width() >= 685 * self._ui_scale:
             parts.append(details)
+        if marks_note:
+            details += f" / {marks_note}"
         self._set_preview_summary(
             f"Target: {w_txt} x {h_txt} mm   |   Panels: {n}   ({details}){scale_text}",
             "    ·    ".join(parts),
@@ -2891,7 +3135,10 @@ class App(BaseTk):
                 if bounded != self._preview_pan[axis]:
                     self._cancel_seam_drag()
                     self._preview_pan[axis] = bounded
-            self._render_preview_canvas(panel_layout, bleed_eff, page_h, total_w, viewport=viewport, interactive=interactive)
+            self._render_preview_canvas(
+                panel_layout, bleed_eff, page_h, total_w, viewport=viewport, interactive=interactive,
+                mark_opacity=mark_opacity,
+            )
         except (tk.TclError, MemoryError, OverflowError) as exc:
             self._preview_view = None
             self._preview_edge_targets = []
@@ -2899,6 +3146,7 @@ class App(BaseTk):
             _logger.exception("Could not draw the panel preview")
 
     def _render_preview_empty(self, title: str, detail: str):
+        self._preview_overlays = []
         if not hasattr(self, "preview_canvas"):
             return
         cv = self.preview_canvas
@@ -2990,13 +3238,16 @@ class App(BaseTk):
         scale = min((cw - 48) / total_w_mm, (ch - 2 * pad_y) / page_h_mm)
         return cw, ch, scale * self._preview_zoom
 
-    def _render_preview_canvas(self, panel_layout, bleed_mm, page_h_mm, total_w_mm, *, viewport=None, interactive=False):
+    def _render_preview_canvas(
+        self, panel_layout, bleed_mm, page_h_mm, total_w_mm, *, viewport=None, interactive=False, mark_opacity=0,
+    ):
         if not hasattr(self, "preview_canvas"):
             return
         cv = self.preview_canvas
         if not self._preview_edge_drag:
             self._highlight_seam(None)
         cv.delete("all")
+        self._preview_overlays = []
         self._preview_view = None
         self._preview_edge_targets = []
 
@@ -3024,7 +3275,7 @@ class App(BaseTk):
             "total_w_mm": total_w_mm,
         }
         self._preview_edge_targets = [
-            {"edge_index": idx, "x_mm": panel_layout[idx]["content_right"]}
+            {"edge_index": idx, "x_mm": panel_layout[idx].content_right}
             for idx in range(max(0, len(panel_layout) - 1))
         ]
 
@@ -3050,16 +3301,22 @@ class App(BaseTk):
             cv.create_rectangle(xx(0), yy(0), xx(total_w_mm), yy(bleed_mm), fill=bleed_fill, stipple="gray25", outline="")
             cv.create_rectangle(xx(0), yy(max(0.0, page_h_mm - bleed_mm)), xx(total_w_mm), yy(page_h_mm), fill=bleed_fill, stipple="gray25", outline="")
 
-        # Shared overlap zones
-        for left_panel, right_panel in pairwise(panel_layout):
-            overlap_left = right_panel["outer_left"]
-            overlap_right = left_panel["outer_right"]
-            if overlap_right > overlap_left:
+        # Keep the full hit map, but send only visible guides to Tk.
+        bottom = yy(page_h_mm)
+        guides = [
+            (xx(right.outer_left), xx(left.content_right), xx(left.outer_right))
+            for left, right in pairwise(panel_layout)
+            if xx(left.outer_right) >= 0 and xx(right.outer_left) <= cw
+        ]
+        dense = IMAGE_TK_AVAILABLE and len(guides) > 32
+        if dense:
+            self._draw_dense_guides(guides, cw, ch, y0, bottom, accent, overlap_fill)
+        else:
+            for start, _, end in guides:
+                if end <= start:
+                    continue
                 cv.create_rectangle(
-                    xx(overlap_left),
-                    yy(0),
-                    xx(overlap_right),
-                    yy(page_h_mm),
+                    start, y0, end, bottom,
                     fill=overlap_fill,
                     stipple="gray25",
                     outline=overlap_fill,
@@ -3073,9 +3330,8 @@ class App(BaseTk):
                 xx(bleed_mm), yy(bleed_mm), xx(total_w_mm - bleed_mm), yy(page_h_mm - bleed_mm),
                 outline=muted, dash=(3, 3),
             )
-        bottom = yy(page_h_mm)
         for idx, panel in enumerate(panel_layout, 1):
-            left, right = panel["content_left"], panel["content_right"]
+            left, right = panel.content_left, panel.content_right
             span = (right - left) * s
             if xx(right) < 0 or xx(left) > cw:
                 continue
@@ -3087,17 +3343,95 @@ class App(BaseTk):
                     xx((left + right) / 2), y0 - 12 * unit, text=label, tags=("panel_label",),
                     fill=C["text_primary"], font=(self._ui_bold, 9),
                 )
-            if idx == len(panel_layout):
+            if dense or idx == len(panel_layout) or xx(right) > cw:
                 continue
             x = xx(right)
             # A contrasting hairline stays legible on light and dark artwork.
             cv.create_line(x - 1, y0, x - 1, bottom, fill=C["primary_button_fg"])
-            dragging = self._preview_edge_drag and self._preview_edge_drag["edge_index"] == idx - 1
-            cv.create_line(x, y0, x, bottom, fill=accent, width=round(3 * unit) if dragging else 1,
+            cv.create_line(x, y0, x, bottom, fill=accent,
                            tags=("seam", f"seam_{idx - 1}"))
             if span >= 25 * unit and y0 > 7 * unit:
                 cv.create_polygon(x - 5 * unit, y0 - 6 * unit, x + 5 * unit, y0 - 6 * unit,
                                   x, y0, fill=accent, outline="")
+
+        if self._preview_edge_drag:
+            self._draw_active_seam(self._preview_edge_drag["edge_index"])
+        length = mark_length_mm(bleed_mm) * s
+        if mark_opacity and (y0 + length >= 0 or bottom - length <= ch):
+            positions = []
+            for i, panel in enumerate(panel_layout):
+                if xx(panel.outer_right) < 0 or xx(panel.outer_left) > cw:
+                    continue
+                marks = panel_marks(panel_layout, i, bleed_mm, enabled=True, opacity_percent=mark_opacity)
+                if marks:
+                    positions.extend(xx(panel.outer_left + x) for x in marks.positions_mm)
+            self._draw_preview_marks(
+                [x for x in positions if 0 <= x <= cw], y0, bottom, length,
+                cw, ch, s, mark_opacity,
+            )
+
+    def _draw_dense_guides(self, guides, cw, ch, top, bottom, accent, overlap):
+        # A translucent strip retains every resolvable join without painting
+        # over the entire artwork when several seams share a screen pixel.
+        strip = Image.new("RGBA", (cw, 1))
+        # Windows Tk builds an expensive clipping region for each run of
+        # transparent pixels. Give the space between guides a single neutral
+        # alpha step to keep that region rectangular. Preview only.
+        first = max(0, round(guides[0][0]))
+        last = min(cw, round(guides[-1][2]) + 1)
+        strip.paste((128, 128, 128, 1), (first, 0, last, 1))
+        tint = (*ImageColor.getrgb(overlap), 65)
+        for left, _, right in guides:
+            if right - left >= 1:
+                strip.paste(tint, (max(0, round(left)), 0, min(cw, round(right)), 1))
+        color = ImageColor.getrgb(accent)
+        for i, (_, x, _) in enumerate(guides):
+            pixel = round(x)
+            if 0 <= pixel < cw:
+                gap = min(x - guides[i - 1][1] if i else cw,
+                          guides[i + 1][1] - x if i + 1 < len(guides) else cw)
+                strip.putpixel((pixel, 0), (*color, max(25, min(220, round(gap * 24)))))
+        self._put_preview_strip(strip, max(0, round(top)), min(ch, round(bottom)), "seam_guides")
+
+    def _put_preview_strip(self, strip, start, end, tag):
+        # Reuse the same short tile even on tall, zoomed-in displays.
+        photo = None
+        while start < end:
+            height = min(256, end - start)
+            if photo is None or photo.height() != height:
+                tile = strip.resize((strip.width, height), Image.Resampling.NEAREST)
+                photo = ImageTk.PhotoImage(tile, master=self.preview_canvas)
+                self._preview_overlays.append(photo)
+            self.preview_canvas.create_image(0, start, image=photo, anchor="nw", tags=tag)
+            start += height
+
+    def _draw_preview_marks(self, positions, top, bottom, length, cw, ch, scale, opacity):
+        if not positions:
+            return
+        cv = self.preview_canvas
+        if not IMAGE_TK_AVAILABLE or (self._bg_preview_im is None and len(positions) <= 64):
+            # Keep geometric guides available before the artwork preview loads.
+            for x in positions:
+                for y1, y2 in ((top, top + length), (bottom - length, bottom)):
+                    cv.create_line(x, y1, x, y2, fill="#ffffff", width=4 * self._ui_scale, tags="mark_backing")
+                    cv.create_line(x, y1, x, y2, fill="#181818", width=2 * self._ui_scale, tags="overlap_mark")
+            return
+
+        # Composite a single row once, then stretch it vertically over the
+        # visible ends. This avoids thousands of canvas items on dense layouts.
+        strip = Image.new("RGBA", (cw, 1))
+        for width, gray, alpha in mark_strokes(opacity):
+            layer = Image.new("RGBA", strip.size)
+            # Keep a two-pixel centerline at Fit without changing its alpha.
+            pixels = max(1, round(width * max(scale, 10 * self._ui_scale)))
+            ink = (gray * 255,) * 3 + (round(alpha * 255),)
+            for x in positions:
+                left = round(x - pixels / 2)
+                layer.paste(ink, (left, 0, left + pixels, 1))
+            strip.alpha_composite(layer)
+        rows = max(1, round(length))
+        for y in (round(top), round(bottom) - rows):
+            self._put_preview_strip(strip, max(0, y), min(ch, y + rows), "overlap_mark")
 
     # ---------- Run ----------
     def _validate_profile_for_export(self, profile: ArtworkProfile):
@@ -3139,6 +3473,8 @@ class App(BaseTk):
             height_mm=values.height_mm,
             overlap_mm=values.overlap_mm,
             overlap_mode=values.overlap_mode,
+            overlap_marks=profile.overlap_marks,
+            overlap_mark_opacity=parse_mark_opacity(profile.overlap_mark_opacity) if profile.overlap_marks else 0,
             dpi=values.dpi,
             export_format=values.export_format,
             preserve_vectors=values.preserve_vectors,
@@ -3195,6 +3531,8 @@ class App(BaseTk):
         if not retry_iids:
             messagebox.showinfo("Nothing to retry", "There are no failed or interrupted queue items.")
             return
+        if not self._panel_counts_ready(retry_iids):
+            return
         self._set_checked(self._profiles.keys() - retry_iids, False)
         self._set_checked(retry_iids, True)
         self.status_var.set(f"Ready to retry {len(retry_iids)} failed/interrupted job(s).")
@@ -3249,6 +3587,7 @@ class App(BaseTk):
             except OSError:
                 source_size_bytes = None
             estimate = estimate_export_job(
+                overlap_marks=values.overlap_marks and values.overlap_mark_opacity > 0,
                 widths_mm=values.widths_mm,
                 height_mm=values.height_mm,
                 bleed_mm=values.bleed_mm,
@@ -3413,6 +3752,9 @@ class App(BaseTk):
             f"Jobs: {len(estimates)}   Panels: {total_panels}",
             f"Estimated output space: {format_bytes(total_disk)}",
         ]
+        if len(estimates) == 1 and estimates[0][1].assembled_width_note:
+            name, estimate = estimates[0]
+            details.append(f"{name}: {estimate.assembled_width_note}")
         if warnings:
             details.extend(["", *warnings[:8]])
             if len(warnings) > 8:
@@ -3573,6 +3915,8 @@ class App(BaseTk):
             self.status_var.set(msg)
             messagebox.showwarning("No files selected", msg)
             return
+        if not self._panel_counts_ready(iid for iid, _ in checked_items):
+            return
 
         # A modal preflight prompt can dispatch an earlier Get Names callback.
         # Invalidate it before taking the immutable worker snapshot.
@@ -3668,6 +4012,8 @@ class App(BaseTk):
                         height_mm=values.height_mm,
                         overlap_mm=values.overlap_mm,
                         overlap_mode=values.overlap_mode,
+                        overlap_marks=values.overlap_marks,
+                        overlap_mark_opacity=values.overlap_mark_opacity,
                         dpi=values.dpi,
                         output_root=outdir,
                         export_fmt=values.export_format,
@@ -3705,6 +4051,43 @@ class App(BaseTk):
         self._export_thread = threading.Thread(target=work, daemon=False)
         self._export_thread.start()
 
+def _check_packaged_pdf_fidelity(root: Path) -> None:
+    """Exercise the packaged JPEG decoder and full-precision PDF placement."""
+    from PIL import ImageOps
+
+    large = root / "large.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=72000, height=57000)
+        page.draw_rect((36000, 28500, 54000, 42750), color=None, fill=(1, 0, 0))
+        # Use the bundled multi-segment CMYK profile, independent of printers.
+        page.insert_image((0, 0, 100, 100), pixmap=fitz.Pixmap(fitz.csCMYK, 1, 1, bytes(4), False))
+        profile = next(
+            doc.xref_stream(i) for i in range(1, doc.xref_length())
+            if doc.xref_get_key(i, "N") == ("int", "4")
+        )
+        doc.save(large)
+    proof = process_file(large, 0, [pt_to_mm(57.5)], pt_to_mm(100), 0, 72, root / "proof", preserve_vectors=True)
+    with fitz.open(proof.output_paths[0]) as doc:
+        bounds = doc[0].get_drawings()[0]["rect"]
+        if any(abs(a - b) > .0001 for a, b in zip(bounds, (28.75, 50, 43.125, 75), strict=True)):
+            raise RuntimeError("Packaged PDF self-test changed a vector's position.")
+
+    photo = root / "inks.jpg"
+    image = Image.new("CMYK", (144, 72), (13, 39, 91, 45))
+    image.paste((76, 21, 0, 255), (0, 0, 72, 72))
+    exif = Image.Exif()
+    exif[274] = 6
+    image.save(photo, icc_profile=profile, exif=exif, dpi=(72, 72))
+    panel = process_file(photo, 0, [25.4], 50.8, 0, 72, root / "proof", preserve_vectors=True)
+    with fitz.open(panel.output_paths[0]) as doc, Image.open(photo) as original:
+        ref = doc[0].get_images()[0][0]
+        icc = int(doc.xref_get_key(ref, "ColorSpace")[1].split()[1])
+        if doc.xref_stream_raw(ref) != photo.read_bytes() or doc.xref_stream(icc) != profile:
+            raise RuntimeError("Packaged PDF self-test changed JPEG data or its ICC profile.")
+        if doc[0].get_pixmap(colorspace=fitz.csCMYK).samples != ImageOps.exif_transpose(original).tobytes():
+            raise RuntimeError("Packaged PDF self-test changed JPEG inks or orientation.")
+
+
 def run_packaged_self_test() -> None:
     """Exercise Tk/DnD, TIFF codecs, ICC conversion and layered PDF placement."""
     root = BaseTk()
@@ -3717,6 +4100,7 @@ def run_packaged_self_test() -> None:
         raise RuntimeError("Pillow is unavailable in the packaged application.")
     with tempfile.TemporaryDirectory(prefix="artboard-cutter-self-test-") as td:
         root = Path(td)
+        _check_packaged_pdf_fidelity(root)
         source = root / "source.png"
         image = Image.new("RGB", (48, 32))
         for x in range(image.width):
@@ -3740,10 +4124,40 @@ def run_packaged_self_test() -> None:
             if checked.format != "TIFF" or checked.mode != "RGB":
                 raise RuntimeError("Packaged TIFF self-test produced an invalid output.")
 
+        marked = process_file(
+            source, 4, [20, 20], 24, 6, 72, root / "marks", overlap_mode="Left",
+            preserve_vectors=True, overlap_marks=True, overlap_mark_opacity=37,
+        )
+        for i, path in enumerate(marked.output_paths):
+            with fitz.open(path) as pdf:
+                page = pdf[0]
+                trim = tuple(round(pt_to_mm(x), 3) for x in page.trimbox)
+                if trim != ((4, 4, 24, 28) if i == 0 else (0, 4, 26, 28)):
+                    raise RuntimeError("Packaged PDF lost the finished panel size or the join material.")
+                strokes = page.get_drawings()
+                if len(strokes) != (2 if i == 0 else 0):
+                    raise RuntimeError("Packaged overlap marks appeared on the wrong panel.")
+                if strokes:
+                    ink = strokes[-1]
+                    limits = sorted(
+                        sorted(round(pt_to_mm(p.y), 3) for p in (a, b)) for _, a, b in ink["items"]
+                    )
+                    if limits != [[0, 2], [30, 32]] or abs(ink["stroke_opacity"] - 0.37) > 1e-6:
+                        raise RuntimeError("Packaged overlap mark length, alignment or opacity changed.")
+
         import numpy as np
         import tifffile
 
         from src.artboard_cutter_core.verification import original_image_xref
+
+        split = process_file(
+            source, 0, [10.033] * 3, 2.54, 2, 300, root / "split", export_fmt="tiff", overlap_mode="Shared",
+        )
+        a, b, c = (tifffile.imread(path) for path in split.output_paths)
+        if [im.shape[1] for im in (a, b, c)] != [130, 142, 131]:
+            raise RuntimeError("Packaged TIFF panels used the wrong horizontal pixel grid.")
+        if not np.array_equal(a[:, -23:], b[:, :23]) or not np.array_equal(b[:, -24:], c[:, :24]):
+            raise RuntimeError("Packaged TIFF output lost registration across a join.")
 
         png = root / "transparent.png"
         rgba = np.array([[[97, 173, 81, 0], [97, 173, 81, 64], [19, 23, 67, 255]]], dtype=np.uint8)

@@ -1,20 +1,20 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import zlib
 from dataclasses import dataclass, replace
-from io import BytesIO
 from math import isclose
 from pathlib import Path
 from typing import Literal
 
-try:
-    import pymupdf as fitz
-except ImportError:
-    import fitz  # type: ignore
+import pymupdf as fitz
 from PIL import Image, ImageCms
 
+from .color_management import open_icc_profile
 from .errors import ExportCancelled
+from .overlap_marks import mark_strokes
+from .pdf_io import inset_render_clip
 
 
 def validate_source_profile(profile: bytes | None, components: int) -> None:
@@ -22,7 +22,7 @@ def validate_source_profile(profile: bytes | None, components: int) -> None:
     if profile is None:
         return
     try:
-        parsed = ImageCms.ImageCmsProfile(BytesIO(profile))
+        parsed = open_icc_profile(profile)
     except (TypeError, ValueError, OSError, ImageCms.PyCMSError) as exc:
         raise ValueError("Unreadable embedded ICC profile. Repair the source before exporting.") from exc
     required = {1: "GRAY", 3: "RGB", 4: "CMYK"}[components]
@@ -57,14 +57,49 @@ class VerificationResult:
         return f"Verified {self.path.name}: {dimensions}{dpi}, {self.color_mode}{warning}"
 
 
-def _thumbnail_is_uniform(path: Path, cancel_check=None) -> bool:
+def pixmap_is_unicolor(pix) -> bool:
+    """Check every native channel without calling into MuPDF for each sample."""
+    samples = pix.samples_mv
+    if not samples:
+        return True
+    # Keep comparisons in native bytes code, with at most 64 KiB per
+    # RGB, grayscale or CMYK block. Most images stop at the first block.
+    n = pix.n
+    reference = bytes(samples[:n]) * min(16384, len(samples) // n)
+    step = len(reference)
+    for offset in range(0, len(samples), step):
+        block = samples[offset:offset + step]
+        if bytes(block) != reference[:len(block)]:
+            return False
+    return True
+
+
+def image_varies(image, rows=None) -> bool:
+    """Inspect native output channels, excluding any rows affected by ticks."""
+    if rows is None:
+        extrema = image.getextrema()
+        return any(lo != hi for lo, hi in ([extrema] if image.mode == "L" else extrema))
+    top, bottom = rows
+    first = image.getpixel((0, top))
+    # Cropping the entire body would duplicate almost a full-size JPEG.
+    step = max(1, 1_000_000 // image.width)
+    for y in range(top, bottom, step):
+        band = image.crop((0, y, image.width, min(bottom, y + step)))
+        if band.getpixel((0, 0)) != first or image_varies(band):
+            return True
+    return False
+
+
+def _inspect_raster(path: Path, cancel_check, artwork_rows, sample_hash) -> bool:
     if Path(path).suffix.lower() in {".tif", ".tiff"}:
         try:
             import numpy as np
             import tifffile
-        except ImportError:
+        except ImportError as exc:
             # Use MuPDF only when the native decoder is unavailable. Read
             # failures during verification must block publication.
+            if sample_hash is not None:
+                raise RuntimeError(f"Output verification failed for {path.name}: cannot inspect TIFF samples.") from exc
             return _rendered_thumbnail_is_uniform(path)
         else:
             first_pixel = None
@@ -72,13 +107,24 @@ def _thumbnail_is_uniform(path: Path, cancel_check=None) -> bool:
             with tifffile.TiffFile(str(path)) as tif:
                 # Decode every strip even after detecting variation. A single
                 # decoder also bounds memory for very wide output strips.
-                for segment, _indices, _shape in tif.pages[0].segments(maxworkers=1):
+                for segment, indices, _shape in tif.pages[0].segments(maxworkers=1):
                     if cancel_check and cancel_check():
                         raise ExportCancelled("Export cancelled.")
                     if segment is None:
                         raise RuntimeError(f"Output verification failed for {path.name}: missing TIFF data.")
+                    if sample_hash is not None:
+                        # Compare the decoded image including the marks, even
+                        # after the unmarked artwork is known to be varied.
+                        sample_hash.update(np.ascontiguousarray(segment))
                     if not uniform:
                         continue
+                    if artwork_rows:
+                        # Segments are [depth, rows, columns, samples].
+                        top, bottom = artwork_rows
+                        y = indices[2]
+                        if y >= bottom or y + segment.shape[1] <= top:
+                            continue
+                        segment = segment[:, max(0, top - y):bottom - y]
                     pixels = np.asarray(segment).reshape(-1, segment.shape[-1])
                     if not pixels.size:
                         continue
@@ -96,8 +142,7 @@ def _rendered_thumbnail_is_uniform(path: Path) -> bool:
         page = doc.load_page(0)
         scale = min(1.0, 128.0 / max(1.0, page.rect.width, page.rect.height))
         pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
-        value = getattr(pix, "is_unicolor", False)
-        return bool(value() if callable(value) else value)
+        return pixmap_is_unicolor(pix)
     finally:
         doc.close()
 
@@ -112,12 +157,17 @@ def verify_raster_output(
     cancel_check=None,
     expect_icc: bool = False,
     expected_icc_profile: bytes | None = None,
+    artwork_rows: tuple[int, int] | None = None,
+    expected_sample_digest: bytes | None = None,
+    expected_solid: tuple[int, ...] | None = None,
 ) -> VerificationResult:
     output_path = Path(path)
     uniform = None
     with Image.open(output_path) as image:
         if output_path.suffix.lower() in {".jpeg", ".jpg"} and image.format != "JPEG":
             raise RuntimeError(f"Output verification failed for {output_path.name}: expected a JPEG file.")
+        if output_path.suffix.lower() in {".tiff", ".tif"} and image.format != "TIFF":
+            raise RuntimeError(f"Output verification failed for {output_path.name}: expected a TIFF file.")
         actual_size = image.size
         actual_mode = image.mode
         dpi_info = image.info.get("dpi")
@@ -136,8 +186,13 @@ def verify_raster_output(
                 image.load()
             except OSError as exc:
                 raise RuntimeError(f"Output verification failed for {output_path.name}: invalid JPEG data. {exc}") from exc
-            extrema = image.getextrema()
-            uniform = all(low == high for low, high in ([extrema] if image.mode == "L" else extrema))
+            uniform = not image_varies(image, artwork_rows)
+            if expected_solid is not None:
+                # The JPEG color transform and quantization can change a
+                # constant RGB triplet by a few levels even at quality 95.
+                color = image.getpixel((0, artwork_rows[0] if artwork_rows else 0))
+                if not uniform or any(abs(a - b) > 3 for a, b in zip(color, expected_solid, strict=True)):
+                    raise RuntimeError(f"Output verification failed for {output_path.name}: solid JPEG color changed.")
         else:
             image.verify()
 
@@ -158,17 +213,20 @@ def verify_raster_output(
         if expected_icc_profile is not None and icc_profile != expected_icc_profile:
             raise RuntimeError(f"{error} ICC profile does not match the selected profile.")
         try:
-            profile = ImageCms.ImageCmsProfile(BytesIO(icc_profile))
+            profile = open_icc_profile(icc_profile)
         except (TypeError, ValueError, OSError, ImageCms.PyCMSError) as exc:
             raise RuntimeError(f"{error} invalid ICC profile.") from exc
         if profile.profile.xcolor_space.strip().upper() != expected_mode:
             raise RuntimeError(f"{error} ICC profile does not match the output color mode.")
+    sample_hash = hashlib.sha256() if expected_sample_digest is not None else None
     if uniform is None:
-        uniform = _thumbnail_is_uniform(output_path, cancel_check)
+        uniform = _inspect_raster(output_path, cancel_check, artwork_rows, sample_hash)
     if source_varies and uniform:
         raise RuntimeError(
             f"Output verification failed for {output_path.name}: output is blank/uniform but the source crop contains artwork."
         )
+    if sample_hash is not None and sample_hash.digest() != expected_sample_digest:
+        raise RuntimeError(f"Output verification failed for {output_path.name}: decoded TIFF samples changed.")
     return VerificationResult(output_path, actual_size[0], actual_size[1], dpi_pair[0], actual_mode, uniform)
 
 
@@ -356,6 +414,40 @@ def _verify_stored_streams(doc, path: Path, streams: tuple[EncodedStream, ...], 
                 raise RuntimeError(f"Output verification failed for {path.name}: TIFF stream checksum mismatch.")
 
 
+@dataclass(frozen=True)
+class JpegPdfSpec:
+    digest: str
+    profile: bytes | None
+    size: tuple[int, int]
+    components: int
+    decode: tuple[str, str]
+    placement: bytes
+
+    def verify(self, page, path: Path) -> None:
+        error = f"Output verification failed for {path.name}:"
+        doc = page.parent
+        images = page.get_images()
+        if len(images) != 1 or page.read_contents() != self.placement:
+            raise RuntimeError(f"{error} missing JPEG or changed placement.")
+        image = images[0]
+        xref = image[0]
+        if (
+            image[2:4] != self.size or image[8] != "DCTDecode"
+            or doc.xref_get_key(xref, "Decode") != self.decode
+            or hashlib.sha256(doc.xref_stream_raw(xref)).hexdigest() != self.digest
+        ):
+            raise RuntimeError(f"{error} original JPEG stream or decoding changed.")
+        if self.profile:
+            kind, cs = doc.xref_get_key(xref, "ColorSpace")
+            match = re.fullmatch(r"\[\s*/ICCBased\s+(\d+) 0 R\s*\]", cs)
+            if (
+                kind != "array" or not match
+                or doc.xref_get_key(int(match[1]), "N") != ("int", str(self.components))
+                or doc.xref_stream(int(match[1])) != self.profile
+            ):
+                raise RuntimeError(f"{error} original JPEG ICC profile is missing or changed.")
+
+
 def vector_probe_color(page, clip, size_pt: tuple[float, float]) -> tuple[int, int, int] | None:
     """Return a solid panel's RGB color, or None for a varied probe.
 
@@ -364,12 +456,10 @@ def vector_probe_color(page, clip, size_pt: tuple[float, float]) -> tuple[int, i
     """
     scale = min(1.0, 128.0 / max(1.0, *size_pt))
     width, height = (max(1, round(dimension * scale)) for dimension in size_pt)
-    clip = fitz.Rect(clip) & page.rect
+    clip = inset_render_clip(fitz.Rect(clip) & page.rect, width, height)
     matrix = clip.torect(fitz.Rect(0, 0, width, height))
     pix = page.get_pixmap(matrix=matrix, clip=clip, colorspace=fitz.csRGB, alpha=False)
-    value = getattr(pix, "is_unicolor", False)
-    uniform = value() if callable(value) else value
-    return pix.pixel(0, 0) if uniform else None
+    return pix.pixel(0, 0) if pixmap_is_unicolor(pix) else None
 
 
 @dataclass(frozen=True)
@@ -385,7 +475,7 @@ class RasterPdfSpec:
 
     @classmethod
     def capture(cls, pixmap, page):
-        return cls(pixmap.width, pixmap.height, pixmap.n, pixmap.digest, page.read_contents(), pixmap.is_unicolor)
+        return cls(pixmap.width, pixmap.height, pixmap.n, pixmap.digest, page.read_contents(), pixmap_is_unicolor(pixmap))
 
     def verify(self, page, path: Path, check_cancelled) -> None:
         error = f"Output verification failed for {path.name}:"
@@ -430,7 +520,7 @@ def _raster_pdf_is_uniform(page, check_cancelled) -> bool:
                 raise ExportCancelled("Export cancelled.")
             clip = fitz.Rect(x, y, min(x + tile, width), min(y + tile, height)) * to_page
             pix = page.get_pixmap(matrix=matrix, clip=clip, colorspace=fitz.csRGB, alpha=False)
-            if not pix.is_unicolor:
+            if not pixmap_is_unicolor(pix):
                 return False
             if first is None:
                 first = pix.pixel(0, 0)
@@ -446,9 +536,13 @@ def verify_pdf_output(
     expected_icc_profile: bytes | None = None,
     expected_image: PdfImageSpec | None = None,
     expected_raster: RasterPdfSpec | None = None,
+    expected_jpeg: JpegPdfSpec | None = None,
     vector_probe: bool = False,
     source_varies: bool = True,
     check_cancelled=None,
+    expected_mark_stream: bytes | None = None,
+    expected_mark_opacity: int | None = None,
+    expected_trim_pt: tuple[float, float, float, float] | None = None,
 ) -> VerificationResult:
     output_path = Path(path)
     doc = fitz.open(str(output_path))
@@ -461,8 +555,27 @@ def verify_pdf_output(
             raise RuntimeError(
                 f"Output verification failed for {output_path.name}: unexpected PDF page dimensions."
             )
+        sheet = (0.0, 0.0, *expected_size_pt)
+        # All output pages have equal top and bottom bleed. Read the PDF
+        # coordinates to avoid cancellation in page.trimbox on long sheets.
+        mupdf = fitz.mupdf
+        raw_trim = mupdf.pdf_dict_gets(mupdf.pdf_page_from_fz_page(page.this).obj(), "TrimBox")
+        trim = fitz.Rect(mupdf.pdf_to_rect(raw_trim)) if mupdf.pdf_is_array(raw_trim) else page.cropbox
+        for name, box, expected in (
+            ("MediaBox", page.mediabox, sheet), ("CropBox", page.cropbox, sheet),
+            ("BleedBox", page.bleedbox, sheet), ("TrimBox", trim, expected_trim_pt or sheet),
+        ):
+            if any(not isclose(a, b, abs_tol=0.005, rel_tol=2e-7) for a, b in zip(box, expected, strict=True)):
+                raise RuntimeError(f"Output verification failed for {output_path.name}: incorrect PDF {name}.")
         if expected_icc_profile is not None:
             _verify_raster_pdf_profile(doc, page, output_path, expected_icc_profile)
+        if expected_mark_opacity is not None:
+            for i, (_, _, expected) in enumerate(mark_strokes(expected_mark_opacity)):
+                kind, value = doc.xref_get_key(page.xref, f"Resources/ExtGState/Mark{i}/CA")
+                if kind not in {"int", "float"} or not isclose(float(value), expected, abs_tol=1e-6):
+                    raise RuntimeError(f"Output verification failed for {output_path.name}: changed mark opacity.")
+        if expected_jpeg is not None:
+            expected_jpeg.verify(page, output_path)
         if expected_raster is not None:
             expected_raster.verify(page, output_path, check_cancelled)
             return VerificationResult(
@@ -473,12 +586,18 @@ def verify_pdf_output(
             if expected_image.streams:
                 _verify_stored_streams(doc, output_path, expected_image.streams, check_cancelled)
         if vector_probe:
+            if expected_mark_stream is not None:
+                streams = page.get_contents()
+                if len(streams) < 2 or doc.xref_stream(streams[-1]) != expected_mark_stream:
+                    raise RuntimeError(f"Output verification failed for {output_path.name}: missing or changed overlap marks.")
+                # Marks alone would make a blank page look varied. Hide only
+                # their overlay in this in-memory probe, leaving the file intact.
+                doc.update_stream(streams[-1], b"q Q")
             color = vector_probe_color(page, page.rect, expected_size_pt)
             return VerificationResult(output_path, None, None, None, "PDF", color is not None, uniform_rgb=color)
         scale = min(1.0, 128.0 / max(1.0, width, height))
         pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False)
-        value = getattr(pix, "is_unicolor", False)
-        uniform = bool(value() if callable(value) else value)
+        uniform = pixmap_is_unicolor(pix)
         if uniform and source_varies and expected_image is None:
             uniform = _raster_pdf_is_uniform(page, check_cancelled)
     finally:

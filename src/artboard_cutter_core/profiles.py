@@ -8,9 +8,10 @@ from .concurrency import PDF_OPERATION_LOCK
 from .illustrator_integration import get_illustrator_artboard_names
 from .layout import parse_widths_list
 from .modes import is_pdf_preserve_mode, normalize_export_mode
+from .overlap_marks import DEFAULT_MARK_OPACITY
 from .pdf_io import open_pdf_robust
 from .source_state import SourcePage, check_source, merge_revision, source_revision
-from .units import fmt_mm
+from .units import fmt_mm, pt_to_mm
 
 INVALID_OUTPUT_NAME_CHARS = set('<>:"/\\|?*')
 WINDOWS_RESERVED_NAMES = {
@@ -53,6 +54,10 @@ class ArtworkProfile:
     selected: bool = False
     source_revision: str = ""
     source_changed: bool = False
+    overlap_marks: bool = False
+    overlap_mark_opacity: str = str(DEFAULT_MARK_OPACITY)
+    # Draft text typed into Panels. Only Set changes the requested widths.
+    pending_panel_count: str | None = None
 
     def refresh_source(self, page: SourcePage) -> bool:
         """Refresh the reference size without changing requested panel sizes."""
@@ -108,10 +113,12 @@ class ArtworkProfile:
     def reset_size_to_original(self) -> bool:
         if self.original_width_mm is None or self.original_height_mm is None:
             return False
-        width, height = fmt_mm(self.original_width_mm), fmt_mm(self.original_height_mm)
+        width = str(self.original_width_mm).removesuffix(".0")
+        height = str(self.original_height_mm).removesuffix(".0")
         if (self.panel_widths, self.height_mm) != (width, height):
             self.mark_edited()
         self.panel_widths, self.height_mm = width, height
+        self.pending_panel_count = None
         self.validation_state = "pending"
         return True
 
@@ -185,6 +192,8 @@ def create_artwork_profiles(
     bleed_mm: str = "0",
     overlap_mm: str = "0",
     overlap_mode: str = "Shared",
+    overlap_marks: bool = False,
+    overlap_mark_opacity: str = str(DEFAULT_MARK_OPACITY),
     dpi: str = "150",
     color_mode: str = "RGB",
     icc_mode: str = "Off",
@@ -203,6 +212,8 @@ def create_artwork_profiles(
             bleed_mm=bleed_mm,
             overlap_mm=overlap_mm,
             overlap_mode=overlap_mode,
+            overlap_marks=overlap_marks,
+            overlap_mark_opacity=overlap_mark_opacity,
             dpi=dpi,
             color_mode=color_mode,
             icc_mode=icc_mode,
@@ -222,6 +233,8 @@ def _create_artwork_profiles_locked(
     bleed_mm: str = "0",
     overlap_mm: str = "0",
     overlap_mode: str = "Shared",
+    overlap_marks: bool = False,
+    overlap_mark_opacity: str = str(DEFAULT_MARK_OPACITY),
     dpi: str = "150",
     color_mode: str = "RGB",
     icc_mode: str = "Off",
@@ -256,11 +269,13 @@ def _create_artwork_profiles_locked(
                 output_name=output_names[page_index],
                 source_page_index=page_index,
                 source_page_count=page_count,
-                original_width_mm=float(rect.width * 25.4 / 72.0),
-                original_height_mm=float(rect.height * 25.4 / 72.0),
+                original_width_mm=pt_to_mm(rect.width),
+                original_height_mm=pt_to_mm(rect.height),
                 bleed_mm=bleed_mm,
                 overlap_mm=overlap_mm,
                 overlap_mode=overlap_mode,
+                overlap_marks=overlap_marks,
+                overlap_mark_opacity=overlap_mark_opacity,
                 dpi=dpi,
                 color_mode=("CMYK" if str(color_mode).upper() == "CMYK" else "RGB"),
                 icc_mode=icc_mode,

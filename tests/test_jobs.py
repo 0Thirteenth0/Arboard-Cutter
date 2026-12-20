@@ -17,6 +17,17 @@ from src.artboard_cutter_core.profiles import ArtworkProfile
 
 
 class JobFileTests(unittest.TestCase):
+    def test_pending_count_requires_a_reader_that_will_block_the_old_layout(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "pending.artboard-job"
+            profile = ArtworkProfile(str(Path(td) / "art.pdf"), panel_widths="25 25", height_mm="15")
+            for draft, version in (("4", 2), ("", 2), (None, 1)):
+                with self.subTest(draft=draft):
+                    profile.pending_panel_count = draft
+                    save_job(path, [profile])
+                    self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["version"], version)
+                    self.assertEqual(load_job(path)[0].pending_panel_count, draft)
+
     def test_saving_a_job_cannot_replace_artwork_even_after_dialog_confirmation(self):
         with tempfile.TemporaryDirectory() as td:
             source = Path(td) / "original.pdf"

@@ -17,7 +17,19 @@ from .errors import ExportCancelled
 from .layout import compute_panel_layout
 from .lossless_png import read_lossless_png
 from .output_io import OutputPlan, StagedOutputSet, build_output_paths
-from .pdf_io import tiff_page_dpi
+from .overlap_marks import (
+    DEFAULT_MARK_OPACITY,
+    OverlapMarks,
+    check_height_fit_marks,
+    panel_marks,
+    pdf_mark_commands,
+)
+from .pdf_io import (
+    finished_trim_box,
+    pdf_image_matrix,
+    tiff_page_dpi,
+    validate_cmyk_inks,
+)
 from .tiff_compression import FlateStream, straight_colors
 from .tiff_strips import iter_tiff_blocks
 from .units import mm_to_pt, pt_to_mm
@@ -97,7 +109,9 @@ class _PdfImageWriter:
         page_height_pt: float,
         image_x_pt: float,
         image_width_pt: float,
+        trim: tuple[float, float, float, float] | None,
         margin_pt: float = 0.0,
+        marks: OverlapMarks | None = None,
     ):
         self._file = file
         self._offsets: dict[int, int] = {}
@@ -125,13 +139,25 @@ class _PdfImageWriter:
         self._file.write(b"%\xe2\xe3\xcf\xd3\n")
         self._write_object(1, b"<< /Type /Catalog /Pages 2 0 R >>")
         self._write_object(2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        # Round inward by one unit of the PDF writer's decimal precision.
+        # Rounding up by even a few billionths of a point can give Poppler
+        # an extra output column when the source is printed at native DPI.
+        page_width_pt = max(1.0, page_width_pt - 1e-8)
+        page_height_pt = max(1.0, page_height_pt - 1e-8)
         box = f"[0 0 {page_width_pt:.8f} {page_height_pt:.8f}]"
+        self.trim = trim
+        if trim:
+            trim = (*trim[:2], min(trim[2], page_width_pt), min(trim[3], page_height_pt))
+        trim_box = "[" + " ".join(f"{v:.8f}" for v in trim) + "]" if trim else box
+        states, commands = pdf_mark_commands(marks, page_height_pt)
+        resources = f" /ExtGState {states}" if states else ""
+        self.mark_opacity = marks.opacity_percent if marks and commands else None
         self._write_object(
             3,
             (
                 "<< /Type /Page /Parent 2 0 R "
-                f"/MediaBox {box} /CropBox {box} /BleedBox {box} /TrimBox {box} /ArtBox {box} "
-                "/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>"
+                f"/MediaBox {box} /CropBox {box} /BleedBox {box} /TrimBox {trim_box} /ArtBox {box} "
+                f"/Resources << /XObject << /Im0 4 0 R >>{resources} >> /Contents 5 0 R >>"
             ).encode("ascii"),
         )
         # Poppler can misread /Matte masks and apply CMYK color transforms
@@ -148,9 +174,8 @@ class _PdfImageWriter:
         clip = ""
         if margin_pt > 1e-8:
             clip = f"{margin_pt:.8f} 0 {page_width_pt - 2 * margin_pt:.8f} {page_height_pt:.8f} re W n\n"
-        self._content = (
-            f"q\n{clip}{image_width_pt:.8f} 0 0 {page_height_pt:.8f} {image_x_pt:.8f} 0 cm\n/Im0 Do\nQ\n"
-        ).encode("ascii")
+        matrix = pdf_image_matrix(image_width_pt - 1e-8, page_height_pt, image_x_pt)
+        self._content = f"q\n{clip}{matrix}\n/Im0 Do\nQ\n".encode("ascii") + commands
         self.image = replace(image, placement=self._content)
 
     def _begin_image(self, number: int, length: int | str, entries: str, *, mask: bool = False) -> None:
@@ -293,9 +318,7 @@ def _page_layout(page) -> PdfImageSpec:
     samples = int(page.samplesperpixel or 1)
     photometric = _photometric_name(page)
     if photometric == "SEPARATED":
-        ink_set = page.tags.get("InkSet")
-        if ink_set is not None and int(ink_set.value) != 1:
-            raise ValueError("Lossless PDF requires CMYK inks for separated TIFFs.")
+        validate_cmyk_inks(page, "Lossless PDF")
     components = {"SEPARATED": 4, "RGB": 3, "MINISBLACK": 1, "MINISWHITE": 1}.get(photometric)
     extras = tuple(int(value) for value in page.extrasamples)
     if not components or samples != components + len(extras) or extras not in ((), (1,), (2,)):
@@ -351,6 +374,8 @@ def export_lossless_image_pdf(
     verify_outputs: bool = True,
     log_cb=None,
     output_plan: OutputPlan | None = None,
+    overlap_marks: bool = False,
+    overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
 ) -> list[Path]:
     """Split TIFF or PNG pixels into PDF panels without resampling or color conversion."""
 
@@ -378,6 +403,8 @@ def export_lossless_image_pdf(
                 target_height_pt = target_width_pt / aspect
             else:
                 artwork_width_pt = target_height_pt * aspect
+                if overlap_marks and overlap_mark_opacity:
+                    check_height_fit_marks(panel_layout, bleed_mm, artwork_width_pt)
         if log_cb:
             log_cb(f"Target full size: {target_width_mm:.1f} x {pt_to_mm(target_height_pt):.1f} mm")
         icc_profile = layout.icc_profile
@@ -416,6 +443,10 @@ def export_lossless_image_pdf(
                     # As in vector placement, center a partial height-fit crop
                     # when the right edge extends past the source.
                     margin = max(0.0, panel_x1_pt - artwork_width_pt) / 2
+                    marks = panel_marks(
+                        panel_layout, panel.index - 1, bleed_mm, enabled=overlap_marks,
+                        opacity_percent=overlap_mark_opacity,
+                    )
                     writers.append(
                         _PdfImageWriter(
                             files.enter_context(stage_path.open("wb")),
@@ -426,9 +457,14 @@ def export_lossless_image_pdf(
                             pixel_x0=pixel_x0,
                             page_width_pt=panel_x1_pt - panel_x0_pt,
                             page_height_pt=target_height_pt,
+                            trim=finished_trim_box(
+                                panel_x1_pt - panel_x0_pt, target_height_pt, bleed_mm,
+                                first=panel.index == 1, last=panel.index == len(panel_layout),
+                            ),
                             image_x_pt=pixel_x0 * x_scale - panel_x0_pt + margin,
                             image_width_pt=(pixel_x1 - pixel_x0) * x_scale,
                             margin_pt=margin,
+                            marks=marks,
                         )
                     )
                 # Enter the pool last so an error drains all in-flight writes
@@ -456,10 +492,13 @@ def export_lossless_image_pdf(
             if verify_outputs:
                 for path, panel, writer in zip(outputs.stage_paths, panel_layout, writers, strict=True):
                     check_cancelled()
+                    outputs.snapshot_for_verification(path, cancel_check=cancel_check)
                     verify_pdf_output(
                         path,
                         expected_size_pt=(mm_to_pt(panel.outer_width), target_height_pt),
                         expected_image=writer.image,
+                        expected_trim_pt=writer.trim,
+                        expected_mark_opacity=writer.mark_opacity,
                         check_cancelled=check_cancelled,
                     )
             check_cancelled()

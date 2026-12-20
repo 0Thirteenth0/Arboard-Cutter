@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from artboard_cutter_gui_advanced import App, PreflightCancelled
 from src.artboard_cutter_core import output_io
-from src.artboard_cutter_core.errors import ExportError
+from src.artboard_cutter_core.errors import ExportCancelled, ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.output_io import OutputConflictError, StagedOutputSet
 from src.artboard_cutter_core.profiles import ArtworkProfile
@@ -226,6 +227,39 @@ class OutputSafetyTests(unittest.TestCase):
         self.assertEqual(first.read_bytes(), b"first")
         self.assertEqual(extra.read_bytes(), b"extra")
         self.assertEqual(set(self.root.iterdir()), {first, extra})
+
+    def test_edit_or_cancellation_before_last_install_restores_all_prior_files(self):
+        first, second, extra = (self.root / f"late_{i}.pdf" for i in range(1, 4))
+        for path in (first, second, extra):
+            path.write_bytes(path.name.encode())
+        install_new = output_io._install_new
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                cancelled = threading.Event()
+                with StagedOutputSet([first, second], overwrite=True, cleanup_stale=True) as outputs:
+                    for stage in outputs.stage_paths:
+                        stage.write_bytes(b"verified")
+                        outputs.snapshot_for_verification(stage)
+
+                    def install(source, destination, *, cancel=cancel, outputs=outputs, cancelled=cancelled):
+                        install_new(source, destination)
+                        if source == outputs.stage_paths[0]:
+                            if cancel:
+                                cancelled.set()
+                            else:
+                                last = outputs.stage_paths[1]
+                                info = last.stat()
+                                last.write_bytes(b"tampered")
+                                os.utime(last, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+                    with (
+                        patch.object(output_io, "_install_new", side_effect=install),
+                        self.assertRaises(ExportCancelled if cancel else OutputConflictError),
+                    ):
+                        outputs.commit(cancel_check=cancelled.is_set)
+                self.assertEqual(set(self.root.iterdir()), {first, second, extra})
+                for path in (first, second, extra):
+                    self.assertEqual(path.read_bytes(), path.name.encode())
 
     def test_rollback_preserves_same_size_edit_to_a_published_panel(self):
         install_new = output_io._install_new

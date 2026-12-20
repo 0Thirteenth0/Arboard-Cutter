@@ -8,6 +8,22 @@ $Executable = Join-Path $ProjectRoot "dist\ArtboardCutter.exe"
 $InstallerScript = Join-Path $ProjectRoot "installer\ArtboardCutter.iss"
 $ReleaseDir = Join-Path $ProjectRoot "release"
 
+# The release command must produce both binaries. Fail before rebuilding the
+# standalone executable if a required tool is missing.
+$Compiler = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue
+if ($Compiler) {
+    $Inno = $Compiler.Source
+} else {
+    $Inno = @(
+        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+}
+if (-not $Inno) {
+    throw "Inno Setup 6 is required for a release. For the portable application alone, run build_exe.bat."
+}
+
 Push-Location $ProjectRoot
 try {
     & .\build_exe.bat
@@ -26,12 +42,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Executable signing failed." }
     }
 
-    $Inno = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-    if (-not $Inno) {
-        Write-Warning "Inno Setup is not installed. The signed/unsigned standalone EXE is ready at $Executable"
-        exit 0
-    }
-    & $Inno.Source $InstallerScript
+    & $Inno $InstallerScript
     if ($LASTEXITCODE -ne 0) { throw "Installer build failed." }
 
     $Setup = Get-Item -LiteralPath (Join-Path $ReleaseDir "ArtboardCutter-$Version-Setup.exe")

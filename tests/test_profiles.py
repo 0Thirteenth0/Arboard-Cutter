@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
+from src.artboard_cutter_core.layout import PanelWidthText
 from src.artboard_cutter_core.pdf_io import open_pdf_robust
 from src.artboard_cutter_core.profiles import (
     ArtworkProfile,
@@ -68,9 +69,10 @@ class ArtworkProfileTests(unittest.TestCase):
             self.assertEqual([p.file_name for p in profiles], ["Poster1", "Poster2", "Poster3"])
             self.assertEqual([p.source_page_index for p in profiles], [0, 1, 2])
             self.assertEqual([p.source_page_count for p in profiles], [3, 3, 3])
-            self.assertEqual(profiles[0].panel_widths, "100")
-            self.assertEqual(profiles[1].panel_widths, "120")
-            self.assertEqual(profiles[2].panel_widths, "140")
+            for profile, label in zip(profiles, ("100", "120", "140"), strict=True):
+                self.assertEqual(float(profile.panel_widths), profile.original_width_mm)
+                self.assertEqual(float(profile.height_mm), profile.original_height_mm)
+                self.assertEqual(PanelWidthText.from_saved(profile.panel_widths).display, label)
 
     def test_profile_import_keeps_overlap_mode_default(self):
         with tempfile.TemporaryDirectory() as td:

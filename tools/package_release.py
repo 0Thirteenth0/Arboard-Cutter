@@ -15,6 +15,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 
 from src.artboard_cutter_core.version import APP_VERSION
+from tools.generate_version_metadata import version_parts
 
 PREFIX = f"ArtboardCutter-{APP_VERSION}"
 NOTICES = ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md")
@@ -73,6 +74,19 @@ def verify_upstream(folder: Path) -> None:
             raise ValueError(f"Wrong upstream source SHA-256: {name}")
 
 
+def verify_binary_version(path: Path) -> None:
+    """Check the numeric PE fields so trailing spaces in Inno's strings are harmless."""
+    import win32api
+
+    info = win32api.GetFileVersionInfo(str(path.resolve()), "\\")
+    expected = version_parts(APP_VERSION)
+    for field in ("FileVersion", "ProductVersion"):
+        high, low = info[field + "MS"], info[field + "LS"]
+        actual = (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
+        if actual != expected:
+            raise ValueError(f"Wrong {field} for {path.name}. Expected {APP_VERSION}, got {actual}.")
+
+
 def assemble(snapshot: Path, upstream: Path, target: Path) -> None:
     """Run inside the checkout that produced dist/ and release/ after validating its binaries."""
     if target.exists():
@@ -88,6 +102,7 @@ def assemble(snapshot: Path, upstream: Path, target: Path) -> None:
         bundle.mkdir()
         for src in (ROOT / "dist/ArtboardCutter.exe", ROOT / f"release/{PREFIX}-Setup.exe"):
             shutil.copyfile(src, bundle / src.name)
+            verify_binary_version(bundle / src.name)
         with ZipFile(bundle / f"{PREFIX}-Licenses.zip", "w", compression=ZIP_DEFLATED) as archive:
             for name in NOTICES:
                 archive.write(ROOT / name, name)

@@ -35,7 +35,8 @@ class GuiReviewTests(QueueWindowTestCase):
         self.assertIs(app._profiles[app._active_iid], profiles[0])
         app._preview_left_drag(SimpleNamespace(x=344, y=324))
         app._preview_left_release()
-        self.assertEqual(profiles[0].panel_widths, "300")
+        self.assertEqual(float(profiles[0].panel_widths), profiles[0].original_width_mm)
+        self.assertEqual(app.widths_entry.get(), "300")
         self.assertEqual(app._profiles[first].panel_widths, "50 50")
         self.assertIsNone(app._preview_edge_drag)
 

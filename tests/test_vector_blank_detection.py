@@ -7,6 +7,7 @@ import numpy as np
 import pymupdf as fitz
 
 from src.artboard_cutter_core.errors import ExportError
+from src.artboard_cutter_core.export import ExportOptions, process_file
 from tests.test_vector_fidelity import _export, _render
 
 
@@ -84,6 +85,38 @@ class VectorBlankDetectionTests(unittest.TestCase):
         ):
             _export(source, [72, 72], 72)
         self.assertFalse(list((self.root / "out").iterdir()))
+
+    def test_overlap_marks_cannot_hide_missing_vector_artwork(self):
+        source = self.root / "marked.pdf"
+        with fitz.open() as doc:
+            page = doc.new_page(width=144, height=96)
+            page.draw_rect(page.rect, color=None, fill=(1, 0, 0))
+            doc.save(source)
+
+        save = fitz.Document.save
+
+        def keep_only_marks(doc, path):
+            page = doc[0]
+            streams = page.get_contents()
+            self.assertGreaterEqual(len(streams), 2)
+            for xref in streams[:-1]:
+                doc.update_stream(xref, b"q Q")
+            self.assertFalse(page.get_pixmap().is_unicolor)
+            save(doc, path)
+
+        for fit in ("stretch", "width"):
+            options = ExportOptions(
+                bleed_mm=5, widths_mm=[40, 40], height_mm=50, overlap_mm=6,
+                dpi=72, output_root=self.root / fit, preserve_vectors=True,
+                vector_fit_mode=fit, overlap_marks=True,
+            )
+            with (
+                self.subTest(fit=fit),
+                patch.object(fitz.Document, "save", keep_only_marks),
+                self.assertRaisesRegex(ExportError, "blank/uniform"),
+            ):
+                process_file(source, options)
+            self.assertFalse(list(options.output_root.iterdir()))
 
     def test_stretch_verifies_each_rotated_solid_panel_against_its_own_source_crop(self):
         for rotation in (0, 90, 180, 270):

@@ -12,7 +12,10 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+import pymupdf as fitz
+
 from src.artboard_cutter_core.color_management import PreparedColorManagement
+from src.artboard_cutter_core.layout import format_panel_label
 from src.artboard_cutter_core.output_io import (
     OutputConflictError,
     OutputPlan,
@@ -20,12 +23,12 @@ from src.artboard_cutter_core.output_io import (
     build_output_paths,
     protect_sources,
 )
-from src.artboard_cutter_core.pdf_io import force_page_boxes
+from src.artboard_cutter_core.pdf_io import finished_trim_box
 from src.artboard_cutter_core.profiles import validate_output_name
 from src.artboard_cutter_core.raster_export import (
-    _pixmap_is_unicolor,
     _raise_if_silent_blank_render,
     _render_crop,
+    add_raster_pdf_page,
     choose_safe_raster_dpi,
     render_dimensions,
 )
@@ -33,12 +36,11 @@ from src.artboard_cutter_core.source_state import source_revision
 from src.artboard_cutter_core.units import compute_scale_matrix, mm_to_pt, pt_to_mm
 from src.artboard_cutter_core.validation import validate_export_values
 from src.artboard_cutter_core.vector_export import printable_page
-from src.artboard_cutter_core.verification import RasterPdfSpec, verify_pdf_output
-
-try:
-    import pymupdf as fitz
-except ImportError:
-    import fitz  # type: ignore
+from src.artboard_cutter_core.verification import (
+    RasterPdfSpec,
+    pixmap_is_unicolor,
+    verify_pdf_output,
+)
 
 
 def _draw_hairline_border(page: fitz.Page) -> None:
@@ -94,19 +96,20 @@ def _export_panels(source, widths_mm, height_mm, bleed_mm, base_name, outdir, *,
             clip = fitz.Rect(rect.x0 + x0 / sx, rect.y0, rect.x0 + x1 / sx, rect.y1)
             grid = render_dimensions(*size, effective)
             pix = _render_crop(artwork, clip, *grid, color)
-            varies = not _pixmap_is_unicolor(pix)
+            varies = not pixmap_is_unicolor(pix)
             _raise_if_silent_blank_render(artwork, varies, clip, sx, sy, color, pix.pixel(0, 0))
             with fitz.open() as out:
-                page = out.new_page(width=size[0], height=size[1])
-                force_page_boxes(page)
-                page.insert_image(page.rect, pixmap=pix, keep_proportion=False)
+                trim = finished_trim_box(*size, bleed_mm)
+                page, _ = add_raster_pdf_page(out, *size, pix, trim)
                 if draw_edges:
                     _draw_hairline_border(page)
                 raster_spec = RasterPdfSpec.capture(pix, page)
                 out.save(stage)
             del pix
+            outputs.snapshot_for_verification(stage)
             result = verify_pdf_output(
                 stage, expected_size_pt=size, source_varies=varies, expected_raster=raster_spec,
+                expected_trim_pt=trim,
             )
             if varies and result.uniform:
                 raise RuntimeError("Output is uniform but the source crop contains artwork.")
@@ -153,7 +156,8 @@ def main():
 
     print(f"Input: {in_path.name}")
     print(f"Bleed: {bleed_mm:.1f} mm   Height: {height_mm:.1f} mm   Artboards: {len(widths_mm)}")
-    print(f"Widths: {widths_mm} mm  -> total content width: {sum(widths_mm):.1f} mm")
+    labels = ", ".join(map(format_panel_label, widths_mm))
+    print(f"Widths: [{labels}] mm  -> total content width: {format_panel_label(sum(widths_mm))} mm")
     print(f"Target full size (with outer bleeds): {pt_to_mm(target_w_pt):.1f} x {pt_to_mm(target_h_pt):.1f} mm")
     print(f"Output dir: {outdir}")
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from .overlap_marks import DEFAULT_MARK_OPACITY
+
 
 @dataclass(frozen=True)
 class ProfileExportValues:
@@ -18,6 +20,8 @@ class ProfileExportValues:
     icc_mode: str
     icc_profile_path: str
     rendering_intent: str
+    overlap_marks: bool = False
+    overlap_mark_opacity: int = DEFAULT_MARK_OPACITY
 
 
 @dataclass(frozen=True)

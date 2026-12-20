@@ -9,11 +9,14 @@ from pathlib import Path
 
 from .concurrency import open_locked_file
 from .modes import normalize_export_mode
+from .overlap_marks import DEFAULT_MARK_OPACITY
 
 EXPORT_PRESET_FIELDS = (
     "bleed_mm",
     "overlap_mm",
     "overlap_mode",
+    "overlap_marks",
+    "overlap_mark_opacity",
     "dpi",
     "color_mode",
     "export_format",
@@ -36,11 +39,14 @@ def normalize_export_presets(presets) -> dict[str, dict[str, str]]:
     for name, values in presets.items():
         if not isinstance(name, str) or not name.strip() or not isinstance(values, dict):
             continue
-        normalized[name] = {
+        preset = {
             key: str(values[key])
             for key in EXPORT_PRESET_FIELDS
             if key in values and values[key] is not None
         }
+        if "overlap_marks" in preset:
+            preset["overlap_marks"] = str(preset["overlap_marks"].strip().casefold() == "true")
+        normalized[name] = preset
     return normalized
 
 
@@ -63,6 +69,8 @@ class AppSettings:
     presets: dict[str, dict[str, str]] | None = None
     theme: str = "Soft Blue"
     window_geometry: str = ""
+    overlap_marks: bool = False
+    overlap_mark_opacity: str = str(DEFAULT_MARK_OPACITY)
 
 
 def default_app_data_dir() -> Path:
@@ -102,7 +110,8 @@ def _read_settings(settings_path: Path) -> AppSettings:
     values = {k: v for k, v in data.items() if k in AppSettings.__dataclass_fields__}
     collection_fields = {"recent_files", "recent_output_dirs", "presets"}
     for key in list(values):
-        if key not in collection_fields and not isinstance(values[key], str):
+        expected_type = bool if key == "overlap_marks" else str
+        if key not in collection_fields and not isinstance(values[key], expected_type):
             values.pop(key)
     settings = AppSettings(**values)
     settings.recent_files = (

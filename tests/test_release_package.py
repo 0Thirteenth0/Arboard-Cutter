@@ -2,6 +2,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from tools import package_release as release
@@ -38,6 +39,22 @@ class ReleasePackageTests(unittest.TestCase):
             (self.base / name).write_bytes(b"not upstream source")
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             release.verify_upstream(self.base)
+
+    def test_mismatched_setup_or_portable_version_is_refused(self):
+        # Changing the name of an old installer cannot make it the current release.
+        fields = {"FileVersionMS": 0x10004, "ProductVersionMS": 0x10004,
+                  "FileVersionLS": 0, "ProductVersionLS": 0}
+        version_info = Mock()
+        with (
+            patch.object(release, "APP_VERSION", "1.4.0"),
+            patch.dict("sys.modules", win32api=Mock(GetFileVersionInfo=version_info)),
+        ):
+            version_info.return_value = fields
+            release.verify_binary_version(self.base / "ArtboardCutter.exe")
+            for field in ("FileVersionMS", "ProductVersionMS", "FileVersionLS", "ProductVersionLS"):
+                version_info.return_value = {**fields, field: fields[field] ^ 1}
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Expected 1.4.0"):
+                    release.verify_binary_version(self.base / "ArtboardCutter-1.4.0-Setup.exe")
 
     def test_paths_outside_source_tree_are_not_added(self):
         root = self.base / "source"

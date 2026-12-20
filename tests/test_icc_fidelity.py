@@ -9,14 +9,34 @@ import tifffile
 from PIL import Image, ImageCms
 
 from src.artboard_cutter_core import raster_export
+from src.artboard_cutter_core.color_management import read_output_profile
 from src.artboard_cutter_core.errors import ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.pdf_io import _TiffDocument
+from tests.test_lossless_16bit import _bundled_profile
 
 PIXEL = (100, 150, 200)
 
 
 class IccFidelityTests(unittest.TestCase):
+    def test_partial_profile_is_rejected_even_if_its_input_transform_still_works(self):
+        # The first two APP2 segments include the input transform but
+        # omit part of the tables needed to use the profile for output.
+        icc = _bundled_profile(fitz.csCMYK)
+        partial = icc[:131038]
+        dest = self.root / "printer.icc"
+        for data in (partial, len(partial).to_bytes(4, "big") + partial[4:]):
+            dest.write_bytes(data)
+            with self.subTest(declared=int.from_bytes(data[:4], "big")), self.assertRaisesRegex(ValueError, "ICC"):
+                read_output_profile(str(dest), "CMYK")
+        for suffix in ("jpg", "tif"):
+            path = self.root / f"source.{suffix}"
+            Image.new("CMYK", (72, 72), (10, 40, 90, 20)).save(path, icc_profile=partial)
+            options = ExportOptions(0, [25.4], 25.4, 0, 72, self.root / suffix, preserve_vectors=True)
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ExportError, "ICC"):
+                process_file(path, options)
+            self.assertFalse(list(options.output_root.glob("*.pdf")))
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

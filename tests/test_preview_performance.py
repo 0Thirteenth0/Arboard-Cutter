@@ -21,6 +21,54 @@ class PreviewPerformanceTests(QueueWindowTestCase):
         self.assertIsNotNone(app._bg_preview_tk)
         return app
 
+    def test_dense_guides_keep_all_seams_without_thousands_of_canvas_objects(self):
+        app = self.artwork()
+        app.bleed_var.set("10")
+        app.overlap_var.set("5")
+        app.height_var.set("2489.2")
+        app.overlap_marks_var.set(True)
+        app.widths_var.set(" ".join(["10"] * 999))
+        cv = app.preview_canvas
+        for background in (app._bg_preview_im, None):
+            with self.subTest(loading=background is None):
+                app._bg_preview_im = background
+                app._update_preview(interactive=True)
+                self.assertEqual(len(app._preview_edge_targets), 998)
+                self.assertLess(len(cv.find_all()), 30)
+                self.assertEqual(len(cv.find_withtag("overlap_mark")), 2)
+                self.assertTrue(cv.find_withtag("seam_guides"))
+        app.overlap_marks_var.set(False)
+        self.assertFalse(cv.find_withtag("overlap_mark"))
+        app.widths_var.set("50 50")
+        self.assertFalse(cv.find_withtag("seam_guides"))
+        self.assertEqual(len(cv.find_withtag("seam")), 1)
+
+    def test_batched_seams_track_zoom_and_pan_and_drag_only_the_chosen_pair(self):
+        app = self.artwork()
+        app.height_var.set("100")
+        app.widths_var.set(" ".join(["10"] * 999))
+        app._preview_zoom = 8
+        app._preview_pan = [20, 0]
+        app._update_preview(interactive=True)
+        cv = app.preview_canvas
+        self.assertLess(len(cv.find_all()), 30)
+        view = app._preview_view
+        x = view["x0"] + 5000 * view["scale"]
+        point = SimpleNamespace(x=round(x), y=224)
+        app._preview_motion(point)
+        self.assertEqual(app._hover_seam, 499)
+        self.assertAlmostEqual(cv.coords("active_seam")[0], x)
+        app._preview_left_press(point)
+        app._preview_left_drag(SimpleNamespace(x=point.x + 1, y=224))
+        app.update_idletasks()
+        self.assertAlmostEqual(cv.coords("active_seam")[0], x + 1)
+        app._preview_left_release()
+        widths = app._validate_profile_for_export(app._profiles[app._active_iid]).widths_mm
+        self.assertAlmostEqual(widths[499], 10 + 1 / view["scale"])
+        self.assertAlmostEqual(widths[500], 10 - 1 / view["scale"])
+        self.assertEqual(widths[:499] + widths[501:], [10] * 997)
+        self.assertFalse(cv.find_withtag("active_seam"))
+
     def test_wheel_coalesces_and_keeps_the_artwork_under_the_pointer(self):
         app = self.artwork()
         event = SimpleNamespace(x=224, y=170, delta=120)

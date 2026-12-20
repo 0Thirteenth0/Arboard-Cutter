@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
+import pymupdf as fitz
 
-try:
-    import pymupdf as fitz
-except ImportError:
-    import fitz  # type: ignore
+from .units import mm_to_pt
 
 _TIFF_FALLBACK_REVISIONS: set[tuple[Path, int, int]] = set()
 _DOCUMENT_ERRORS = (OSError, ValueError, RuntimeError, fitz.mupdf.FzErrorBase)
@@ -18,14 +17,42 @@ _TIFF_CHANNELS = {
 }
 
 
-def _box_integrals(rows, edges):
+def inset_render_clip(clip, width: int, height: int):
+    """Keep a vector edge inside its last antialiasing sample despite float32 rounding."""
+    dx = clip.width / (1024 * width)
+    dy = clip.height / (1024 * height)
+    return fitz.Rect(clip.x0 + dx, clip.y0 + dy, clip.x1 - dx, clip.y1 - dy)
+
+
+def _sample_edges(lo, hi, count, source_length, origin=0):
+    """Recover the common sheet grid for a panel or strip, when it exists."""
+    sheet = round(count * source_length / (hi - lo))
+    first = round(lo * sheet / source_length)
+    if (
+        sheet > 0 and 0 <= first <= sheet - count
+        and abs(first * source_length / sheet - lo) < 1e-8
+        and abs((first + count) * source_length / sheet - hi) < 1e-8
+    ):
+        common = math.gcd(source_length, sheet)
+        step, scale = source_length // common, sheet // common
+        if source_length * scale < 2**63:
+            edges = np.arange(first, first + count + 1, dtype=np.int64) * step - origin * scale
+            return edges, step, scale
+    # A physical PDF crop may deliberately cut between sheet pixels.
+    return np.linspace(lo - origin, hi - origin, count + 1), (hi - lo) / count, 1
+
+
+def _box_integrals(rows, edges, scale):
     """Integrate a piecewise-constant scanline between each pair of pixel edges."""
-    positions = np.minimum(edges.astype(np.intp), len(rows) - 1)
+    positions = np.minimum((edges // scale).astype(np.intp), len(rows) - 1)
     sums = np.cumsum(rows, axis=0)
-    # Each cumulative sum includes the whole boundary pixel. Subtract
-    # the unused fraction, including the entire pixel at the left edge.
-    integrals = sums[positions] - rows[positions] * (positions + 1 - edges)[:, None, None]
-    return np.diff(integrals, axis=0)
+    # Difference before scaling so a wide sheet does not require storing
+    # the scaled cumulative sum of the entire original scanline.
+    values = np.diff(sums[positions], axis=0)
+    values *= scale
+    unused = (positions + 1) * scale - edges
+    values -= np.diff(rows[positions] * unused[:, None, None], axis=0)
+    return values
 
 
 def _area_sample(file_handle, page, bounds, width, height, channels, decoded_bands):
@@ -41,12 +68,18 @@ def _area_sample(file_handle, page, bounds, width, height, channels, decoded_ban
     if x1 <= x0 or y1 <= y0:
         raise ValueError("TIFF render area is empty.")
     aligned = x0 == left and y0 == int(y0) and x1 - x0 == width and y1 - y0 == height
-    if not aligned:
-        x_edges = np.linspace(x0 - left, x1 - left, width + 1)
-        y_edges = np.linspace(y0, y1, height + 1)
-        area = (x1 - x0) / width * ((y1 - y0) / height)
     full = 2**page.bitspersample - 1
     associated = page.extrasamples == (1,)
+    dtype = np.float64
+    if not aligned:
+        x_edges, dx, x_scale = _sample_edges(x0, x1, width, page.imagewidth, left)
+        y_edges, dy, y_scale = _sample_edges(y0, y1, height, page.imagelength)
+        # Accumulate straight alpha as an integer product. Divide only
+        # once, after the exact horizontal and vertical coverage is known.
+        multiplier = full if page.extrasamples and not associated else 1
+        divisor = (full // 255) * multiplier * dx * dy
+        if isinstance(divisor, int) and divisor * 256 < 2**63:
+            dtype = np.int64
     white_is_max = page.photometric.name in {"RGB", "MINISBLACK"}
     result = np.empty((height, width, channels), dtype=np.uint8)
 
@@ -64,7 +97,7 @@ def _area_sample(file_handle, page, bounds, width, height, channels, decoded_ban
             del block
             continue
         for offset in range(0, len(block), chunk_rows):
-            raw = block[offset : offset + chunk_rows, left:right].astype(np.float64)
+            raw = block[offset : offset + chunk_rows, left:right].astype(dtype)
             colors = raw[:, :, :channels]
             if page.extrasamples:
                 opacity = raw[:, :, -1:]
@@ -72,10 +105,12 @@ def _area_sample(file_handle, page, bounds, width, height, channels, decoded_ban
                     # Associated colors already include opacity. Clip invalid
                     # hidden ink at zero opacity without multiplying again.
                     np.minimum(colors, opacity, out=colors)
-                else:
+                elif aligned:
                     colors *= opacity / full
+                else:
+                    colors *= opacity
                 if white_is_max:
-                    colors += full - opacity
+                    colors += (full - opacity) * (1 if aligned else multiplier)
 
             if aligned:
                 # Like an opaque 1:1 copy, use the high byte of 16-bit
@@ -83,15 +118,15 @@ def _area_sample(file_handle, page, bounds, width, height, channels, decoded_ban
                 start = first + offset - int(y0)
                 result[start : start + len(colors)] = colors / 256 if page.bitspersample == 16 else colors + 0.5
                 continue
-            rows = _box_integrals(colors.swapaxes(0, 1), x_edges).swapaxes(0, 1)
-            start = first + offset
-            stop = start + len(rows)
+            rows = _box_integrals(colors.swapaxes(0, 1), x_edges, x_scale).swapaxes(0, 1)
+            start = (first + offset) * y_scale
+            stop = start + len(rows) * y_scale
             lo = max(0, y_edges.searchsorted(start, side="right") - 1)
             hi = min(height, y_edges.searchsorted(stop))
             for dest in range(lo, hi, chunk_rows):
                 end = min(hi, dest + chunk_rows)
-                edges = np.clip(y_edges[dest : end + 1] - start, 0, len(rows))
-                values = _box_integrals(rows, edges)
+                edges = np.clip(y_edges[dest : end + 1] - start, 0, stop - start)
+                values = _box_integrals(rows, edges, y_scale)
                 values[0] += carry
                 carry = 0
                 if y_edges[end] > stop:
@@ -99,8 +134,10 @@ def _area_sample(file_handle, page, bounds, width, height, channels, decoded_ban
                     end -= 1
                     values = values[:-1]
                 # Quantize only after compositing and averaging in source precision.
-                values *= 255 / (full * area)
-                result[dest:end] = np.clip(values + 0.5, 0, 255)
+                if dtype is np.int64:
+                    result[dest:end] = (values + divisor // 2) // divisor
+                else:
+                    result[dest:end] = np.clip(values / divisor + 0.5, 0, 255)
         del block
     return result
 
@@ -183,20 +220,35 @@ class _TiffDocument:
                 self.mupdf.close()
 
 
+def _tiff_density(page, tag_name: str) -> float:
+    tag = page.tags.get(tag_name)
+    value = tag.value if tag is not None else 0.0
+    if isinstance(value, tuple):
+        value = value[0] / value[1] if value[1] else 0.0
+    return float(value)
+
+
 def tiff_page_dpi(page, tag_name: str) -> float:
     """Read physical resolution consistently for preview and PDF fitting."""
-    tag = page.tags.get(tag_name)
-    value = tag.value if tag is not None else 96.0
-    if isinstance(value, tuple):
-        value = value[0] / value[1] if value[1] else 96.0
-    value = float(value or 96.0)
+    value = _tiff_density(page, tag_name)
     unit_tag = page.tags.get("ResolutionUnit")
     unit = int(unit_tag.value) if unit_tag is not None else 2
     if unit == 1:
-        # Unitless values specify a ratio, often 1:1. Treating that as
-        # 1 DPI would enlarge an ordinary untagged image by a factor of 96.
-        return 96.0
+        # Only the ratio is meaningful. Anchor the less dense axis to the
+        # usual 96 DPI fallback without enlarging either preview dimension.
+        other = _tiff_density(page, "YResolution" if tag_name == "XResolution" else "XResolution")
+        base = min(value, other)
+        return 96.0 * (value / base) if base > 0 else 96.0
+    value = value or 96.0
     return value * 2.54 if unit == 3 else value
+
+
+def validate_cmyk_inks(page, mode: str) -> None:
+    """Both TIFF paths require a four-ink CMYK separation."""
+    ink_set = page.tags.get("InkSet")
+    inks = page.tags.get("NumberOfInks")
+    if (ink_set is not None and int(ink_set.value) != 1) or (inks is not None and int(inks.value) != 4):
+        raise ValueError(f"{mode} requires CMYK inks for separated TIFFs.")
 
 
 class _TiffPage:
@@ -227,12 +279,8 @@ class _TiffPage:
                 "Normalize the orientation and convert to unsigned 8-bit or 16-bit samples."
             )
         photo = getattr(self._page.photometric, "name", str(self._page.photometric))
-        ink_set = self._page.tags.get("InkSet")
-        inks = self._page.tags.get("NumberOfInks")
-        if photo == "SEPARATED" and (
-            (ink_set is not None and int(ink_set.value) != 1) or (inks is not None and int(inks.value) != 4)
-        ):
-            raise ValueError("Raster export requires CMYK inks for separated TIFFs.")
+        if photo == "SEPARATED":
+            validate_cmyk_inks(self._page, "Raster export")
         mode, channels = _TIFF_CHANNELS.get(photo, (None, 0))
         samples = int(self._page.samplesperpixel or 1)
         extras = tuple(int(extra) for extra in self._page.extrasamples)
@@ -366,6 +414,12 @@ class _OrientedPngPage:
         }[orientation]
         self.rect = page.rect * self._matrix
 
+    @property
+    def pixel_size(self):
+        info, = self._page.get_image_info()
+        size = info["width"], info["height"]
+        return size[::-1] if self.orientation >= 5 else size
+
     def get_pixmap(self, matrix=None, clip=None, dpi=None, **kwargs):
         if dpi:
             matrix = fitz.Matrix(dpi / 72, dpi / 72)
@@ -375,6 +429,25 @@ class _OrientedPngPage:
         if dpi:
             pix.set_dpi(dpi, dpi)
         return pix
+
+
+@contextmanager
+def checked_png_page(page, path, cancel_check=None):
+    """Validate PNG pixels for preview and raster export while keeping metadata reads cheap."""
+    if Path(path).suffix.lower() != ".png":
+        yield page, None
+        return
+    from .lossless_png import inspect_raster_png
+
+    profile, corrected = inspect_raster_png(Path(path), cancel_check)
+    if corrected is None:
+        yield page, profile
+        return
+    with fitz.open(stream=corrected, filetype="png") as doc:
+        fresh = doc.load_page(0)
+        if isinstance(page, _OrientedPngPage):
+            fresh = _OrientedPngPage(fresh, page.orientation)
+        yield fresh, profile
 
 
 class _OrientedPngDocument:
@@ -400,18 +473,103 @@ class _OrientedPngDocument:
         self.close()
 
 
-def force_page_boxes(page: fitz.Page) -> None:
+def check_pdf_sheet_size(width_pt: float, height_pt: float) -> None:
+    """MuPDF can substitute a 1 x 1 page when either axis is below one point."""
+    if not all(math.isfinite(v) and round(v, 8) >= 1 for v in (width_pt, height_pt)):
+        raise ValueError(
+            "Each PDF page must be at least one point (0.353 mm) wide and high including bleed and overlap."
+        )
+
+
+def finished_trim_box(
+    width_pt: float, height_pt: float, bleed_mm: float, *, first: bool = True, last: bool = True,
+) -> tuple[float, float, float, float] | None:
+    """Inset only actual outside bleed. Internal seams keep their full overlap."""
+    check_pdf_sheet_size(width_pt, height_pt)
+    bleed = mm_to_pt(bleed_mm)
+    if bleed <= 0 or height_pt <= 2 * bleed:
+        # An unmarked legacy width-fit can produce a sheet shorter than the
+        # requested bleed. It has no positive trim area, so retain its sheet.
+        return None
+    left = bleed if first else 0.0
+    right = width_pt - bleed if last else width_pt
+    if right <= left:
+        raise ValueError("Panel width must leave a finished area after bleed.")
+    # Top and bottom bleed are equal, so PDF and top-down coordinates agree.
+    return left, bleed, right, height_pt - bleed
+
+
+def pdf_image_matrix(width_pt: float, height_pt: float, x_pt: float = 0, *, guard: float = 1e-8) -> str:
+    """Map a full-resolution bitmap strictly inside its last device pixel.
+
+    At an exact integer endpoint Poppler can allocate one extra sample and
+    interpolate the whole row or column. Keep both endpoints on the inside,
+    including the PDF bottom edge which maps to the last output row.
+    """
+    return f"{width_pt - 2 * guard:.8f} 0 0 {height_pt - 2 * guard:.8f} {x_pt + guard:.8f} {guard:.8f} cm"
+
+
+def set_precise_page_boxes(page, width_pt, height_pt, trim):
+    """Align placed artwork with the serialized dimensions of a new page."""
+    doc = page.parent
+
+    def stored_size():
+        # MuPDF serializes float32 coordinates using a short decimal, which
+        # can lie on the other side of a pixel boundary from page.rect.
+        box = doc.xref_get_key(page.xref, "MediaBox")[1]
+        return tuple(map(float, box.strip("[]").split()[-2:]))
+
+    def inward(stored, requested):
+        # Even an exact decimal such as 107.04 pt can become 223.00000000000003
+        # pixels at 150 DPI. Keep whole points exact, and leave a rounding
+        # margin on fractional axes without changing the requested pixel grid.
+        if (stored.is_integer() and abs(stored - requested) < 1e-8) or stored < requested - 1e-8:
+            return stored
+        return float(np.nextafter(np.float32(requested), np.float32(0)))
+
+    w, h = stored_size()
+    size = inward(w, width_pt), inward(h, height_pt)
+    if size != (w, h):
+        page.set_mediabox(fitz.Rect(0, 0, *size))
+    force_page_boxes(page, trim)
+    return stored_size()
+
+
+def panel_placement(page, width, height, trim, left, artwork_width):
+    """Return the fitted artwork coordinates and any partial-panel clip."""
+    if left >= artwork_width:
+        raise ValueError("Panel lies outside the fitted artwork.")
+    w, h = set_precise_page_boxes(page, width, height, trim)
+    scale = w / width
+    margin = max(0.0, left + width - artwork_width) / 2
+    clip = ""
+    if margin > 1e-8:
+        clip = f"{margin * scale:.8f} 0 {(width - 2 * margin) * scale:.8f} {h:.8f} re W n\n"
+    return (margin - left) * scale, artwork_width * scale, h, clip
+
+
+def force_page_boxes(page: fitz.Page, trim=None) -> None:
     """Set every output box before a staged PDF can be published."""
     r = page.rect
     page.set_mediabox(r)
     page.set_cropbox(r)
     page.set_bleedbox(r)
-    page.set_trimbox(r)
+    # The top and bottom insets are symmetric. Write PDF coordinates directly
+    # so set_trimbox does not subtract two large floats to recover a tiny
+    # inset on tall sheets. Align internal seams with the rounded page edge.
+    box = fitz.Rect(trim) & r if trim is not None else r
+    if box.is_empty:
+        raise ValueError("TrimBox must have a positive area inside the sheet.")
+    page.parent.xref_set_key(page.xref, "TrimBox", "[" + " ".join(f"{v:.8f}" for v in box) + "]")
     page.set_artbox(r)
 
 
 def open_pdf_robust(p: Path):
     p = Path(p)
+    if p.suffix.lower() in {".jpg", ".jpeg"}:
+        from .jpeg_pdf import open_jpeg
+
+        return open_jpeg(_open_mupdf(p), p)
     is_tiff = p.suffix.lower() in {".tif", ".tiff"}
     revision = None
     if is_tiff:

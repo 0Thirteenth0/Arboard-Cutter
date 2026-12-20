@@ -3,10 +3,13 @@ from __future__ import annotations
 import math
 import shutil
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 from .layout import compute_panel_layout
-from .raster_export import MAX_JPEG_DIMENSION, choose_safe_raster_dpi, render_dimensions
+from .overlap_marks import raster_mark_ranges
+from .pdf_io import check_pdf_sheet_size
+from .raster_export import MAX_JPEG_DIMENSION, choose_safe_raster_dpi, panel_pixel_grids
 from .units import mm_to_pt
 from .verification import PdfImageSpec
 
@@ -24,9 +27,12 @@ class ExportEstimate:
     free_disk_bytes: int | None
     warnings: tuple[str, ...]
     typical_jpeg_bytes: int | None = None
+    assembled_width_note: str = ""
 
     def summary_lines(self) -> list[str]:
         lines = [f"Panels: {self.panel_count}"]
+        if self.assembled_width_note:
+            lines.append(self.assembled_width_note)
         if self.requested_dpi:
             dpi_text = str(self.requested_dpi)
             if self.effective_dpi != self.requested_dpi:
@@ -88,10 +94,17 @@ def estimate_export_job(
     source_size_bytes: int | None = None,
     icc_size_bytes: int = 0,
     tiff_image: PdfImageSpec | None = None,
+    overlap_marks: bool = False,
 ) -> ExportEstimate:
     layout, full_width, _ = compute_panel_layout(widths_mm, bleed_mm, overlap_mm, overlap_mode)
+    if preserve_vectors:
+        for panel in layout:
+            check_pdf_sheet_size(mm_to_pt(panel.outer_width), mm_to_pt(height_mm + 2 * bleed_mm))
     free = None
     warnings = []
+    marks_active = overlap_marks and len(layout) > 1 and bleed_mm > 0 and overlap_mm > 0
+    if overlap_marks and not marks_active:
+        warnings.append("Overlap marks will be skipped. Set bleed and overlap on a job with at least two panels.")
     if output_root is not None:
         try:
             free = shutil.disk_usage(output_root).free
@@ -138,10 +151,31 @@ def estimate_export_job(
     sizes = [(mm_to_pt(panel.outer_width), height_pt) for panel in layout]
     fmt = export_format.lower()
     streaming = fmt in {"tif", "tiff"}
-    effective = requested if streaming else choose_safe_raster_dpi(sizes, requested, color_mode, fmt)[0]
+    pixel_layout = layout if fmt != "pdf" else None
+    effective = requested if streaming else choose_safe_raster_dpi(
+        sizes, requested, color_mode, fmt, layout=pixel_layout,
+    )[0]
+    if fmt == "pdf":
+        for size in sizes:
+            check_pdf_sheet_size(*size)
     components = 4 if str(color_mode).upper() == "CMYK" else 3
-    grids = [render_dimensions(w, h, effective) for w, h in sizes]
-    pixel_counts = [w * h for w, h in grids]
+    grids = panel_pixel_grids(sizes, effective, pixel_layout)
+    width_note = ""
+    if pixel_layout and len(grids) > 1 and effective > 0:
+        extra = sum(grid.left == grid.right for grid in grids)
+        actual = (grids[-1].right + extra) * 25.4 / effective
+        error = actual - full_width
+        difference = f"{error:+.3f} mm" if abs(error) >= 0.0005 else "within 0.001 mm"
+        width_note = f"Assembled width including bleed: {actual:,.3f} mm ({difference} after pixel rounding)"
+        if extra:
+            warnings.append("Some panels are narrower than one pixel. Increase DPI to preserve their size.")
+        if overlap_mm > 0 and any(a.right <= b.left for a, b in pairwise(grids)):
+            warnings.append("Some joins have no overlap after pixel rounding. Increase the overlap or DPI.")
+    if marks_active and fmt != "pdf" and not raster_mark_ranges(
+        bleed_mm, height_mm + 2 * bleed_mm, grids[0].height, jpeg=fmt in ("jpg", "jpeg"),
+    ):
+        warnings.append("Overlap marks will be skipped. Increase bleed or DPI to keep marks clear of the trim.")
+    pixel_counts = [g.width * g.height for g in grids]
     largest = max(pixel_counts, default=0)
     raw = sum(pixel_counts) * components
     typical_jpeg = None
@@ -155,7 +189,7 @@ def estimate_export_job(
         # Quality 95 with 4:4:4 sampling can approach or exceed raw size on
         # detailed inputs, especially if the optimized encoder has to retry.
         # Allow 25% over the padded 8x8 blocks plus a header per panel.
-        padded = sum(((w + 7) // 8) * ((h + 7) // 8) * 64 for w, h in grids)
+        padded = sum(((g.width + 7) // 8) * ((g.height + 7) // 8) * 64 for g in grids)
         disk = padded * components * 5 // 4 + len(layout) * 4096
         typical_jpeg = int(raw * 0.35) + len(layout) * (icc_size_bytes + 1024)
     disk += len(layout) * icc_size_bytes
@@ -171,4 +205,5 @@ def estimate_export_job(
         warnings.append("This is a very large raster job and may take substantial time.")
     return ExportEstimate(
         len(layout), requested, effective, largest, raw, disk, streaming, bigtiff, free, tuple(warnings), typical_jpeg,
+        width_note,
     )

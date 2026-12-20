@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.4.0]
+
+### Added
+
+- Add optional alignment marks in the top and bottom bleed. Shared marks both sides of a join. Left marks only the receiving panel on the left. Set opacity from 0% to 100% and save it in jobs and presets.
+- Support undo and redo in the panel width field. Keep pending panel counts when switching queue rows and reopening jobs.
+
+### Changed
+
+- Show calculated widths to three decimal places while retaining the underlying measurements for copy, paste, resizing and export.
+- Set the PDF TrimBox to exclude outside bleed while retaining seam overlap. Keep the full artwork and any marks on the page.
+- Use job format 2 when any row has marks enabled or an unapplied panel count. Other jobs remain readable in 1.3.0.
+
+### Fixed
+
+- Align TIFF and JPG panel edges to a shared pixel grid. Reduce drift on long runs, avoid lines at raster band boundaries and keep repeated TIFF overlap samples consistent.
+- Preserve fine detail, solid backgrounds, rotated printable annotations and scaled vector placement in PDF panels. Guard against undersized PDF pages.
+- Retain complete multi-segment JPEG ICC profiles and honor EXIF orientation. Reject incomplete scans, invalid profiles and damaged PNGs before replacing outputs.
+- Check TIFF pixels and embedded PDF images against the expected samples. Detect source changes and changes to verified panels before publishing a set.
+
 ## [1.3.0] - 2026-12-17
 
 ### Added

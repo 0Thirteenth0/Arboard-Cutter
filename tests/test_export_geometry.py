@@ -3,11 +3,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-try:
-    import pymupdf as fitz
-except ImportError:
-    import fitz  # type: ignore
 import numpy as np
+import pymupdf as fitz
 import tifffile
 from PIL import Image, ImageCms
 

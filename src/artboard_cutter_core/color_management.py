@@ -73,6 +73,21 @@ def _profile_details(profile) -> tuple[str, str]:
     return name, color_space
 
 
+def open_icc_profile(data: bytes):
+    """Check all referenced tables, including ones outside the chosen transform."""
+    size = int.from_bytes(data[:4], "big")
+    table_end = 132 + 12 * int.from_bytes(data[128:132], "big")
+    # A container can legitimately pad a profile after its declared end.
+    if not table_end <= size <= len(data):
+        raise ValueError("Incomplete ICC profile or tag directory.")
+    for tag in range(132, table_end, 12):
+        offset = int.from_bytes(data[tag + 4:tag + 8], "big")
+        length = int.from_bytes(data[tag + 8:tag + 12], "big")
+        if offset < table_end or length < 8 or offset + length > size:
+            raise ValueError("ICC profile contains an incomplete tag.")
+    return ImageCms.ImageCmsProfile(BytesIO(data))
+
+
 def read_output_profile(output_profile_path: str, output_mode: str, *, icc_profile_bytes: bytes | None = None):
     """Read and validate an output profile or open an immutable preflight snapshot."""
     profile_path = Path(output_profile_path).expanduser()
@@ -80,7 +95,7 @@ def read_output_profile(output_profile_path: str, output_mode: str, *, icc_profi
         raise ValueError("Choose a valid output ICC profile, or set ICC Handling to Off.")
     try:
         data = profile_path.read_bytes() if icc_profile_bytes is None else icc_profile_bytes
-        profile = ImageCms.ImageCmsProfile(BytesIO(data))
+        profile = open_icc_profile(data)
     except Exception as exc:
         raise ValueError(f"Could not open output ICC profile: {profile_path}") from exc
     name, space = _profile_details(profile)
@@ -148,7 +163,7 @@ def _prepare_transform(
         prepared.input_mode = "L"
     if source_icc is not None:
         try:
-            input_profile = ImageCms.ImageCmsProfile(BytesIO(source_icc))
+            input_profile = open_icc_profile(source_icc)
             prepared.input_profile_name, input_space = _profile_details(input_profile)
         except Exception as exc:
             raise ValueError("Could not read the embedded image color profile.") from exc

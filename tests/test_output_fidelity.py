@@ -145,7 +145,7 @@ class OutputFidelityTests(unittest.TestCase):
         tifffile.imwrite(source, pixels, photometric="rgb", extrasamples="assocalpha")
         path, = self.export(source)
         original = path.read_bytes()
-        for before, after in ((b"/Im0 Do", b"       "), (b"0.00000000 0 cm", b"9.00000000 0 cm")):
+        for before, after in ((b"/Im0 Do", b"       "), (b"0.00000001 0.00000001 cm", b"9.00000001 0.00000001 cm")):
             def damage(stage, before=before, after=after, **kwargs):
                 data = stage.read_bytes()
                 self.assertIn(before, data)

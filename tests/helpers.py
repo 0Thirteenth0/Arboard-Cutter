@@ -3,10 +3,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-try:
-    import pymupdf as fitz
-except ImportError:
-    import fitz  # type: ignore
+import pymupdf as fitz
 
 from src.artboard_cutter_core.units import mm_to_pt
 

@@ -15,7 +15,8 @@ from .output_io import OutputPlan, protect_sources
 from .profiles import ArtworkProfile
 from .settings import default_app_data_dir
 
-JOB_FILE_VERSION = 1
+JOB_FILE_VERSION = 2
+LEGACY_JOB_FILE_VERSION = 1
 JOB_FILE_EXTENSION = ".artboard-job"
 LEGACY_JOB_FILE_EXTENSION = ".artboard-job.json"
 
@@ -28,6 +29,7 @@ _PROFILE_STRING_FIELDS = {
     "bleed_mm",
     "overlap_mm",
     "overlap_mode",
+    "overlap_mark_opacity",
     "dpi",
     "color_mode",
     "icc_mode",
@@ -77,8 +79,11 @@ def save_job(
     sources = {Path(profile.file_path) for profile in profiles}
     sources.update(map(Path, pending_sources))
     protect_sources([plan], sources)
+    # A v1 reader would discard the marks or silently print the previous
+    # widths while a panel count is still awaiting Set.
+    needs_v2 = any(p.overlap_marks or p.pending_panel_count is not None for p in profiles)
     payload = {
-        "version": JOB_FILE_VERSION,
+        "version": JOB_FILE_VERSION if needs_v2 else LEGACY_JOB_FILE_VERSION,
         "profiles": [asdict(profile) for profile in profiles],
     }
     if recovery_output_dir.strip():
@@ -127,7 +132,8 @@ def _read_payload(path: Path) -> dict:
         raise ValueError(f"Could not read job file: {exc}") from exc
     if (
         not isinstance(payload, dict)
-        or payload.get("version") != JOB_FILE_VERSION
+        or type(payload.get("version")) is not int
+        or payload["version"] not in (LEGACY_JOB_FILE_VERSION, JOB_FILE_VERSION)
         or not isinstance(payload.get("profiles"), list)
     ):
         raise ValueError("Unsupported or invalid Artboard Cutter job file.")
@@ -170,6 +176,8 @@ def _load_profiles(payload: dict) -> list[ArtworkProfile]:
             for field_name in _PROFILE_STRING_FIELDS:
                 if not isinstance(getattr(profile, field_name), str):
                     raise TypeError(f"{field_name} must be text")
+            if profile.pending_panel_count is not None and not isinstance(profile.pending_panel_count, str):
+                raise TypeError("pending_panel_count must be text or null")
             panel_width_tokens(profile.panel_widths)
             if not profile.file_path.strip():
                 raise ValueError("source path is missing")
@@ -195,12 +203,9 @@ def _load_profiles(payload: dict) -> list[ArtworkProfile]:
                 or profile.source_page_index >= profile.source_page_count
             ):
                 raise ValueError("source page values are invalid")
-            if not isinstance(profile.selected, bool):
-                raise TypeError("selected must be true or false")
-            if not isinstance(profile.preserve_vectors, bool):
-                raise TypeError("preserve_vectors must be true or false")
-            if not isinstance(profile.source_changed, bool):
-                raise TypeError("source_changed must be true or false")
+            for field_name in ("selected", "preserve_vectors", "source_changed", "overlap_marks"):
+                if not isinstance(getattr(profile, field_name), bool):
+                    raise TypeError(f"{field_name} must be true or false")
             for field_name in ("original_width_mm", "original_height_mm"):
                 dimension = getattr(profile, field_name)
                 if dimension is not None:

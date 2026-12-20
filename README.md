@@ -2,13 +2,11 @@
 
 Windows desktop tool for resizing large-format artwork and cutting it into numbered print panels, with outside bleed and repeated artwork at panel seams.
 
-**Version 1.3.0 · Windows x64 · AGPLv3 · Unsigned distribution**
+**Version 1.4.0 · Windows x64 · AGPLv3 · Unsigned distribution**
 
-**[Download the latest Windows release](https://github.com/0Thirteenth0/Arboard-Cutter/releases/latest)**
+**[Latest published Windows release](https://github.com/0Thirteenth0/Arboard-Cutter/releases/latest)** · [What’s new in 1.4.0](docs/releases/v1.4.0.md)
 
-Choose `ArtboardCutter-1.3.0-Setup.exe` for installation or `ArtboardCutter.exe` for
-standalone use. Release assets also include license notices, corresponding source,
-and `SHA256SUMS.txt` for verifying downloads.
+For 1.4.0, choose `ArtboardCutter-1.4.0-Setup.exe` for installation or `ArtboardCutter.exe` for standalone use. Use executables, notices and checksums from the same release. The portable filename stays the same across versions.
 
 Import PDF, PDF-compatible Adobe Illustrator files, JPG, PNG, or TIFF. Export vector-preserving PDF panels or raster PDF/JPG/TIFF panels. Artwork is processed locally; Illustrator is not required for ordinary import, preview, or export.
 
@@ -33,19 +31,23 @@ Import PDF, PDF-compatible Adobe Illustrator files, JPG, PNG, or TIFF. Export ve
 
 ### Windows installer
 
-Download and run `ArtboardCutter-1.3.0-Setup.exe` from [Releases](https://github.com/0Thirteenth0/Arboard-Cutter/releases/latest), or [build it from source](#build-the-installer). Setup installs the application, license notices, a Start menu shortcut, an optional desktop shortcut, and the `.artboard-job` file association. Installation requests administrator permission.
+Run `ArtboardCutter-1.4.0-Setup.exe` or [build the installer from source](#build-the-installer). Setup requests administrator permission and installs the application, license notices, a Start menu shortcut, an optional desktop shortcut and the `.artboard-job` file association.
+
+**Upgrading from 1.3.0.** Save your job and close Artboard Cutter. Run Setup over the existing installation. Keep a copy of your original job if you also work on computers running 1.3.0. See [job compatibility](#save-job--load-job) before sharing newer jobs.
 
 ### Standalone executable
 
-Download `ArtboardCutter.exe` and the accompanying `ArtboardCutter-1.3.0-Licenses.zip` from the release page. Extract the notices beside the executable and run it directly. The packaged application includes Python, Tcl/Tk, and its runtime dependencies; Python does not need to be installed separately. The standalone executable does not register Windows file associations by itself.
+Extract `ArtboardCutter-1.4.0-Licenses.zip` beside `ArtboardCutter.exe` and run the executable directly. Python, Tcl/Tk and the runtime dependencies are bundled. The portable app uses the same per-user settings folder as the installed app. It leaves Windows file associations unchanged, so use **Load job** to open a job with a specific portable version.
 
 Both distribution formats are intentionally **unsigned**. Windows may display an unknown-publisher or SmartScreen warning. Only run a build from a source you trust, and follow any company security policy. Signing is not required for the application to work.
+
+Before running a downloaded file, compare its SHA-256 value with the corresponding line in the release’s `SHA256SUMS.txt`. For example, run `Get-FileHash -Algorithm SHA256 .\ArtboardCutter.exe` in PowerShell from the download folder.
 
 Built binaries are not checked into this Git repository. Local build outputs are:
 
 ```text
 dist\ArtboardCutter.exe
-release\ArtboardCutter-1.3.0-Setup.exe
+release\ArtboardCutter-1.4.0-Setup.exe
 ```
 
 ## Quick start
@@ -53,7 +55,7 @@ release\ArtboardCutter-1.3.0-Setup.exe
 1. Click **Add files** or drop artwork onto the preview or the queue.
 2. Click an artwork row to edit it. Multi-page documents have a separate row for each page/artboard.
 3. Enter **Widths (mm)** and **Height (mm)**. For three equal panels across 3000 mm, enter `1000 1000 1000`.
-4. Set **Bleed**, **Overlap**, and **Shared** or **Left** overlap mode.
+4. Set **Bleed**, **Overlap**, and **Shared** or **Left** overlap mode. For printed alignment guides, enable [Overlap marks](#overlap-marks) and choose the opacity.
 5. Choose **Raster** for DPI-rendered PDF/JPG/TIFF output, or **Lossless PDF** to keep source pixels or PDF content without rerendering.
 6. In Raster mode, set DPI, RGB/CMYK, and optional ICC handling.
 7. Choose the **Output folder** and tick the rows to export. Highlighting a row alone leaves its checkbox unchanged.
@@ -86,9 +88,9 @@ Import, preview rendering, and export use background workers. Preview images are
 
 - **Fit** shows the complete artwork.
 - **+ / -** changes zoom around the center. The mouse wheel zooms around the pointer. Middle-mouse drag pans. A fast preview redraws at full preview quality when movement stops.
-- Drag an internal seam or its triangular handle to change the neighboring widths while keeping their combined width unchanged. Wide panels show their finished widths above the artwork.
+- Drag an internal seam or its triangular handle to change the neighboring widths while keeping their combined width unchanged. Wide panels show their finished widths above the artwork. On dense layouts, zoom in and hover over a join to highlight the exact seam before dragging.
 - **+ Panel** adds one panel and redistributes the full current content width evenly.
-- **Panels / Set** evenly divides the full current content width into the requested count. In the count field, Enter applies Set. Ctrl+Enter starts export using the existing widths.
+- **Panels / Set** evenly divides the full current content width into the requested count. In the count field, Enter applies Set. Each row remembers an unapplied count when you switch rows, import another file or reopen a saved job. Start export, Ctrl+Enter and Retry / Resume check all affected rows and return you to any count that still needs attention. To keep unequal widths, restore the count to match them.
 
 Changing the panel count replaces any unequal widths. The preview shows both scale percentages when they differ at the displayed precision. The app asks for confirmation before any such stretch, including differences below 1%. At very small scales it also warns when the relative difference exceeds 1% even if the percentages round to the same text.
 
@@ -99,6 +101,10 @@ All production dimensions use **millimetres**.
 Enter one finished width per panel in **Widths (mm)**, separated by spaces or commas. Their sum is the full content width. **Height (mm)** sets the finished height for every panel. **Reset size** restores the original source width and height, returning to a single full-width panel.
 
 For example, `600 400` totals 1000 mm. Setting **Panels** to `4` produces `250 250 250 250`. **+ Panel** also redistributes the full width.
+
+The Widths field and Activity log show calculated widths to three decimal places and drop trailing zeros. Import, Reset size, preview, saved jobs and export keep the full precision. For example, splitting 1000 mm into thirds shows `333.333 333.333 333.333` and keeps the total at 1000 mm. Copying whole widths retains their exact values. Pasting replaces the selected measurements even when the rounded labels look the same. Use Ctrl+Z or Ctrl+Y to undo or redo text edits in the active width field.
+
+TIFF and JPG round the positions of panel edges on one pixel grid across the artwork. Equal panels can differ by one pixel so that the length stays accurate across a long run. At 150 DPI, 100 panels of 50 mm with no bleed or overlap span 29,528 pixels, or 5,000.075 mm. Preflight reports the assembled width including outside bleed and counts repeated overlap only once. PDF page dimensions use the requested physical size.
 
 ### Outside bleed
 
@@ -115,6 +121,21 @@ Overlap must be smaller than the narrowest panel. A blank Overlap field defaults
 
 With widths `1000 1000 1000`, height `2000`, bleed `10`, and Shared overlap `40`, the full target is 3020 × 2020 mm. Exported panel widths are 1030, 1040, and 1030 mm. Their sum is larger than the assembled width because seam artwork repeats.
 
+### Overlap marks
+
+Turn on **Panel layout → Overlap marks** to show where the neighboring panel's cut edge should land. The top line starts at the top edge and runs down halfway through the bleed. The bottom line starts at the bottom edge and runs up the same distance. For example, 10 mm of bleed gives two 5 mm lines. The switch is off on first use.
+
+- **Shared** marks both sides of each join. With 40 mm overlap, look 40 mm in from the right edge of panel 1 and 40 mm in from the left edge of panel 2.
+- **Left** marks only the receiving panel on the left. With 40 mm overlap, place the left edge of panel 2 on the marks 40 mm in from the right edge of panel 1.
+
+Type a whole number from **0 to 100** into **Opacity (%)** or use the arrows. The default is **20%**. A lower percentage makes the line fainter. At 0% both the line and its white backing disappear. The backing uses 70% of the selected opacity so the line also shows on dark images. The preview widens very thin lines for visibility. Print a small proof to judge visibility on your material.
+
+PDF marks are separate 0.20 mm vector strokes. TIFF and JPG marks blend into the outer bleed pixels, with length rounded to the nearest available pixel row. Marks need at least two panels, positive bleed and positive overlap. JPG compression affects blocks of eight rows. If the top or bottom mark cannot fit safely, the preview and preflight warn that marks will be skipped. Increase the bleed or DPI, or use PDF.
+
+**PDF page size and finished size.** The full PDF page includes the bleed and any visible marks. The TrimBox identifies the finished panel. It excludes the top and bottom bleed on every panel, the left bleed on the first panel and the right bleed on the last. It keeps all material needed at internal joins. This applies with marks on or off. If your print software uses the TrimBox, check that it does not remove the same bleed twice.
+
+Jobs, recovery files and presets remember the switch and opacity. Existing jobs open with 20% opacity if the value is missing. Saving a job with marks enabled uses job format 2. Open it with a build that supports overlap marks. Artboard Cutter 1.3.0 cannot print these marks.
+
 ## Export modes and color
 
 | Setting | Raster | Lossless PDF |
@@ -122,14 +143,20 @@ With widths `1000 1000 1000`, height `2000`, bleed `10`, and Shared overlap `40`
 | Output | PDF, JPG, TIFF/BigTIFF | PDF only |
 | Vector text/shapes | Rendered to pixels | Retained when already present in the source PDF/AI |
 | DPI | Controls raster resolution | Not applicable |
-| RGB/CMYK and ICC controls | Available | Disabled. Native TIFF and PNG exports keep the original samples and embedded profile. |
+| RGB/CMYK and ICC controls | Available | Disabled. TIFF, PNG and JPEG retain their embedded profiles. |
 | Raster source images | Resampled to the target | Original pixels are embedded without DPI rendering or resampling |
 
 **Lossless PDF** scales the full artwork to the entered physical dimensions, then clips it into panels. PDF/AI panels retain source vectors, page orientation, default layer visibility, page transparency groups and output intents. If you need PDF/X compliance, validate the finished panels separately.
 
+Each exported PDF page must measure at least one point (about 0.353 mm) in both directions, including bleed and overlap. Preflight flags smaller sheets because readers can silently change their size.
+
 **Print visibility.** Preview, Raster and the legacy command apply PDF print visibility, including explicit Print actions that enable a layer hidden on screen. Lossless PDF retains the original layer settings. Its screen view can differ from its print preview. For unsupported print rules, flatten the intended print appearance in a separate copy.
 
+**JPEG.** Lossless PDF keeps the original compressed JPEG, honors EXIF orientation and includes the complete embedded ICC profile, even when the profile spans multiple segments. Each panel clips the full image. Anyone with the PDF can extract the original JPEG, including its metadata and areas outside the visible panel. Use Raster if you need to share only the visible crop.
+
 **PNG.** Lossless PDF reads single-frame, top-left PNGs directly. Grayscale and RGB samples at 8 or 16 bits, straight alpha, hidden colors and compatible ICC profiles are preserved. Palette entries and lower bit depths expand to their 8-bit equivalents. Width and height fit use the pixel aspect ratio even when the file has no absolute resolution. Preview and Raster honor PNG orientation. Normalize rotated or mirrored PNGs before Lossless export.
+
+Preview and Raster check the compressed PNG rows, checksums, transparency and palette before rendering. If a file has unused padding after its compressed pixels, the app removes that padding in memory. Your original stays unchanged. Repair any reported image or profile errors in the source application. For unusually large indexed PNGs, the palette check has a 512 MiB limit on the compressed data and on the decoded index plane.
 
 PNG limits are 512 MiB of decoded samples, 16 MiB for the decompressed ICC profile and 16 MiB for EXIF metadata, subject to image-library limits. Use a strip-based TIFF for larger artwork. Repair invalid or incompatible profiles before native lossless export. Python callers of the legacy Lossless document wrapper should open the original TIFF or PNG by path to retain its samples.
 
@@ -176,7 +203,7 @@ Rendering intents are Perceptual, Relative Colorimetric, Saturation, and Absolut
 
 ### Export presets
 
-Presets store reusable export behavior: bleed, overlap/mode, DPI, color mode, export mode/format, and ICC settings. Select a preset and click **Apply**; choosing its name alone does not apply it. **Save** stores the current export settings under a name, and **Delete** removes that preset.
+Presets store bleed, overlap and its mode, overlap marks and their opacity, DPI, color mode, export mode and format, and ICC settings. Select a preset and click **Apply** to load it. **Save** stores the current export settings under a name, and **Delete** removes that preset.
 
 Presets do **not** change panel widths, height, output name, or output folder. The former **Layout Template** feature has been removed; use Panels / Set, Add Panel, or direct width editing instead.
 
@@ -187,6 +214,8 @@ Presets do **not** change panel widths, height, output name, or output folder. T
 Saving accepts only `.artboard-job` and legacy `.artboard-job.json` filenames. The app protects queued sources, imports in progress, links to those files and internal recovery snapshots.
 
 Job files preserve source paths, page selection, output names, dimensions, panel widths, selection state, and export settings. They do **not** embed source artwork or save the application-level output folder. Keep source files available and check the destination before exporting a loaded job.
+
+Artboard Cutter 1.4.0 opens jobs from 1.3.0. Jobs with overlap marks enabled or an unapplied panel count on any row use file format version 2. Artboard Cutter 1.3.0 will decline to open these jobs. To save a compatible version 1 copy, turn off overlap marks on every row, even if the opacity is 0%. For each pending count, use **Set** to redistribute widths or restore the current number of widths to keep them unchanged. Save under a different name.
 
 - After installer registration, double-click an `.artboard-job` file to launch the app and load it.
 - With the standalone executable, use **Open with** or pass a job path on the command line.
@@ -208,7 +237,7 @@ Editing a completed row's export settings returns it to **Ready**. Unknown saved
 
 Preflight blocks changes to queued source artwork, including unchecked rows and pending imports. It lists each proposed replacement and deletion before export. Review numbered files carefully because unrelated files can match the same naming pattern. The affected job stops if a planned destination appears or an approved file changes. Newly discovered extra files are left alone.
 
-Each artwork's full panel set is written to temporary staged files first. Verification checks applicable formats, dimensions, DPI, color modes, requested profiles and unexpected blank output. Raster PDF checks compare the decoded native image samples by checksum, the pixel grid and placement on the page. Distinct wide-gamut colors can look identical on a display. Verification also decodes every TIFF strip and checks native PDF image streams, including the original premultiplied image and both alpha masks. Review a visual proof before printing.
+Each artwork's full panel set is written to temporary staged files first. Verification checks applicable formats, dimensions, DPI, color modes, requested profiles and unexpected blank output. Raster PDF checks compare the decoded native image samples by checksum, the pixel grid and placement on the page. TIFF verification reads every strip back and compares a checksum of all pixels with the samples sent to the writer, including any alignment marks. Lossless PDF verification checks the original compressed JPEG and its profile, or the native image streams including the original premultiplied samples and both alpha masks. Distinct wide-gamut colors can look identical on a display. Review a visual proof before printing.
 
 During export you can inspect rows. Queue edits and export settings stay locked. Imports already in progress appear after the batch ends.
 
@@ -253,7 +282,7 @@ Production acceptance still requires checks in the intended printer/RIP, particu
 
 ### Run from source
 
-Use 64-bit Python 3.12 or later with a working Tk runtime. CI is configured for Python 3.13. The local v1.3.0 Windows build was tested with Python 3.14.6. Dependencies are pinned in `requirements.txt` and `requirements-dev.txt`.
+Use 64-bit Python 3.12 or later with a working Tk runtime. CI is configured for Python 3.13. Dependencies are pinned in `requirements.txt` and `requirements-dev.txt`.
 
 From the repository root:
 
@@ -290,18 +319,17 @@ if (-not $process.WaitForExit(60000)) {
 if ($process.ExitCode -ne 0) { throw 'Packaged self-test failed.' }
 ```
 
-The self-test initializes Tk/TkDND and exercises TIFF output, lossless 8-bit and 16-bit TIFF samples, straight and premultiplied 16-bit alpha, lossless row prediction, embedded ICC profile fidelity, ICC conversion, session recovery, and a rotated PDF with a hidden layer and a printable annotation. The self-test also exercises 19 compressed TIFF fixtures and checks PNG transparency and fine horizontal rules. The Windows CI workflow tests the portable app and the installer on an ephemeral runner. Publishing is a separate step.
+The self-test initializes Tk/TkDND and exercises TIFF output, lossless 8-bit and 16-bit TIFF samples, straight and premultiplied 16-bit alpha, lossless row prediction, embedded ICC profile fidelity, ICC conversion, session recovery, and a rotated PDF with a hidden layer and a printable annotation. It also exercises 19 compressed TIFF fixtures, PNG transparency, fine horizontal rules, scaled vector placement and a rotated CMYK JPEG with a multi-segment profile. The Windows CI workflow tests the portable app and the installer on an ephemeral runner. Publishing is a separate step.
 
 ### Build the installer
 
-Install Inno Setup 6 and make `ISCC.exe` available on `PATH`. For a default current-user installation, the following also works:
+Install Inno Setup 6. The release script looks for `ISCC.exe` on `PATH` and in the standard per-user and system installation folders.
 
 ```powershell
-$env:PATH = "$env:LOCALAPPDATA\Programs\Inno Setup 6;$env:PATH"
 .\tools\build_release.ps1 -CertificateThumbprint ''
 ```
 
-This rebuilds the standalone executable and compiles `installer/ArtboardCutter.iss` into `release/ArtboardCutter-1.3.0-Setup.exe`. The empty certificate argument explicitly keeps the build unsigned. If ISCC is not on PATH, the script leaves the standalone EXE and prints a warning instead of producing an installer.
+This rebuilds the standalone executable and compiles `installer/ArtboardCutter.iss` into `release/ArtboardCutter-1.4.0-Setup.exe`. The empty certificate argument explicitly keeps the build unsigned. If the compiler is unavailable, the release build fails. For a portable-only build, use `build_exe.bat`.
 
 To package a separately verified executable, pass `"/DAppExePath=$absoluteExePath"` and `"/O$separateOutputDirectory"` to ISCC before the installer script. Check the input hash against the tested binary before and after compilation.
 
@@ -324,6 +352,15 @@ tools/                            Build and metadata utilities
 ```
 
 ## Recent changes
+
+### 1.4.0
+
+- Add optional [overlap marks](#overlap-marks) at the top and bottom of the bleed, with adjustable opacity.
+- Keep calculated panel widths compact while preserving precise measurements during editing and export.
+- Align repeated artwork across adjoining panels, preserve complete JPEG profiles and check every encoded TIFF strip against the exported pixels.
+- Identify the finished panel in the PDF TrimBox while keeping all seam overlap. Check any automatic trimming in your print workflow.
+
+Read the [1.4.0 release notes](docs/releases/v1.4.0.md) for upgrade guidance and job compatibility.
 
 ### 1.3.0
 
@@ -373,11 +410,11 @@ warranty. See [LICENSE](LICENSE), [NOTICE](NOTICE), and
 [third-party notices and source locations](THIRD_PARTY_NOTICES.md).
 This license covers the program, not your imported/exported artwork.
 
-The release page provides the exact application source and build scripts, plus
-the PyMuPDF/MuPDF source distribution, in `ArtboardCutter-1.3.0-Source.zip`.
+The 1.4.0 distribution includes the exact application source and build scripts, plus
+the PyMuPDF/MuPDF source distribution, in `ArtboardCutter-1.4.0-Source.zip`.
 The ordinary GitHub source-code ZIP contains only this repository.
 License texts for bundled components are included with the installer and in
-`ArtboardCutter-1.3.0-Licenses.zip`. **About** in the application also identifies
+`ArtboardCutter-1.4.0-Licenses.zip`. **About** in the application also identifies
 the license, warranty disclaimer, and source location.
 
 See [release packaging notes](docs/releasing.md) for artifact contents and checks.

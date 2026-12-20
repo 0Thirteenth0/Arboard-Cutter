@@ -1,3 +1,4 @@
+import os
 import tempfile
 import threading
 import unittest
@@ -9,11 +10,16 @@ import numpy as np
 import pymupdf as fitz
 from PIL import Image, ImageCms
 
+import artboard_cutter as cli
 from src.artboard_cutter_core.errors import ExportCancelled, ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file
-from src.artboard_cutter_core.output_io import FileRevision
+from src.artboard_cutter_core.output_io import FileRevision, OutputConflictError
 from src.artboard_cutter_core.preflight import estimate_export_job
-from src.artboard_cutter_core.verification import verify_pdf_output
+from src.artboard_cutter_core.verification import (
+    verify_pdf_output,
+    verify_raster_output,
+)
+from tests.helpers import make_grid_pdf
 
 
 class PublicationTests(unittest.TestCase):
@@ -69,8 +75,8 @@ class PublicationTests(unittest.TestCase):
                     else:
                         commands = page.read_contents()
                         changed = {
-                            "move": commands.replace(b"72 0 0 cm", b"72 9 0 cm"),
-                            "shrink": commands.replace(b"144 0 0 72", b"72 0 0 72"),
+                            "move": b"1 0 0 1 9 0 cm " + commands,
+                            "shrink": b"0.5 0 0 1 0 0 cm " + commands,
                             "erase": b"",
                             "clip": b"0 0 72 72 re W n " + commands,
                         }[fault]
@@ -86,6 +92,79 @@ class PublicationTests(unittest.TestCase):
             ):
                 process_file(self.src, ExportOptions(0, [50.8], 25.4, 0, 72, self.out, overwrite=True))
             self.assertEqual(existing.read_bytes(), b"prior")
+
+    def test_an_earlier_verified_stage_cannot_be_replaced_while_rendering_later_panels(self):
+        source = self.root / "layout.pdf"
+        make_grid_pdf(source, 100, 50)
+        first, second, extra = (self.out / f"layout_{i}.tif" for i in range(1, 4))
+        for path in (first, second, extra):
+            path.write_bytes(path.name.encode())
+        messages = []
+
+        def alter_stage(message):
+            if message.startswith("[VERIFY]"):
+                messages.append(message)
+                if len(messages) == 1:
+                    stage, = self.out.glob("*.tmp.tif")
+                    stage.write_bytes(b"modified after verification")
+
+        options = ExportOptions(
+            2, [50, 50], 50, 3, 72, self.out, export_fmt="tif", overwrite=True, cleanup_stale=True,
+        )
+        with self.assertRaisesRegex(ExportError, "Staged output changed"):
+            process_file(source, options, log_cb=alter_stage)
+        self.assertTrue(messages)
+        self.assertEqual(set(self.out.iterdir()), {first, second, extra})
+        for path in (first, second, extra):
+            self.assertEqual(path.read_bytes(), path.name.encode())
+
+    def test_each_writer_rejects_same_size_edits_to_the_last_verified_stage(self):
+        source = self.root / "poster.pdf"
+        make_grid_pdf(source, 100, 50)
+        Image.new("RGB", (144, 72), "red").save(self.src)
+        for module, fmt, fit in (
+            ("raster_export", "jpg", "stretch"),
+            ("raster_export", "tif", "stretch"),
+            ("raster_export", "pdf", "stretch"),
+            ("vector_export", "pdf", "stretch"),
+            ("vector_export", "pdf", "width"),
+            ("lossless_tiff_pdf", "pdf", "stretch"),
+            ("artboard_cutter", "pdf", "stretch"),
+        ):
+            cli_case = module == "artboard_cutter"
+            dest = self.out / (module + "-" + fmt + "-" + fit)
+            dest.mkdir()
+            target = dest / f"poster_1.{fmt}"
+            target.write_bytes(b"prior")
+            verify = verify_pdf_output if fmt == "pdf" else verify_raster_output
+            owner = module if cli_case else "src.artboard_cutter_core." + module
+
+            def change_bytes(path, verify=verify, **kwargs):
+                result = verify(path, **kwargs)
+                info = path.stat()
+                with path.open("r+b") as handle:
+                    handle.write(b"broken")
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+                return result
+
+            with self.subTest(module=module, fmt=fmt, fit=fit):
+                with (
+                    patch(f"{owner}.{verify.__name__}", side_effect=change_bytes),
+                    self.assertRaisesRegex(OutputConflictError if cli_case else ExportError, "Staged output changed"),
+                ):
+                    if cli_case:
+                        cli.export_artboard_crops_from_scaled_pdf_bytes(
+                            source.read_bytes(), [100], 50, 0, "poster", dest,
+                            log=False, draw_edges=False, dpi=72, overwrite=True,
+                        )
+                    else:
+                        options = ExportOptions(
+                            0, [100], 50, 0, 72, dest, overwrite=True, export_fmt=fmt,
+                            preserve_vectors=module != "raster_export", vector_fit_mode=fit,
+                        )
+                        process_file(self.src if module == "lossless_tiff_pdf" else source, options)
+                self.assertEqual(list(dest.iterdir()), [target])
+                self.assertEqual(target.read_bytes(), b"prior")
 
     def test_cancel_during_stage_fingerprint_leaves_every_destination_alone(self):
         image = Image.new("RGB", (144, 72), "red")

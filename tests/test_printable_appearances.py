@@ -14,6 +14,7 @@ import artboard_cutter_gui_advanced as gui
 from src.artboard_cutter_core.errors import ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.units import pt_to_mm
+from tests.test_transparency_rendering import _PDFTOPPM, _render_poppler
 
 
 def _render(path, index=0):
@@ -77,6 +78,34 @@ class PrintableAppearanceTests(unittest.TestCase):
         self.assertEqual(tuple(pixels[20, 20]), (255, 255, 255))
         self.assertEqual(tuple(pixels[20, 72]), (255, 255, 255))
         self.assertEqual(tuple(pixels[20, 120]), (0, 0, 255))
+
+    def test_no_rotate_keeps_page_space_appearance_upright_about_its_top_left(self):
+        # The square's stored appearance uses page coordinates, not a local
+        # origin. Rotate the anchor, while retaining the original 40 x 20 fill.
+        for angle, x, y in ((0, 50, 66), (90, 136, 50), (180, 152, 136), (270, 66, 152)):
+            with fitz.open() as doc:
+                page = doc.new_page(width=200, height=200)
+                mark = _square(page, (50, 66, 90, 86), (1, 0, 0))
+                doc.xref_set_key(mark, "F", str(fitz.PDF_ANNOT_IS_PRINT | fitz.PDF_ANNOT_IS_NO_ROTATE))
+                page.set_rotation(angle)
+                doc.save(self.source)
+            saved = self.source.read_bytes()
+            expected = np.zeros((200, 200), dtype=bool)
+            expected[y:y + 20, x:x + 40] = True
+            for preserve in (True, False):
+                with self.subTest(rotation=angle, lossless=preserve):
+                    options = ExportOptions(
+                        0, [pt_to_mm(200)], pt_to_mm(200), 0, 72, self.out,
+                        preserve_vectors=preserve, overwrite=True,
+                    )
+                    output, = process_file(self.source, options).output_paths
+                    # Compare the solid interior independently of edge antialiasing.
+                    np.testing.assert_array_equal(np.all(_render(output) == (255, 0, 0), axis=2), expected)
+                    if _PDFTOPPM:
+                        pixels = _render_poppler(output)
+                        self.assertEqual(tuple(pixels[y + 10, x + 35]), (255, 0, 0))
+                        self.assertEqual(tuple(pixels[y + 25, x + 10]), (255, 255, 255))
+                    self.assertEqual(self.source.read_bytes(), saved)
 
     def test_screen_only_comment_does_not_make_uniform_panel_fail_verification(self):
         with fitz.open() as doc:

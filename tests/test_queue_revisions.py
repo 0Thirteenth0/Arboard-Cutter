@@ -14,6 +14,8 @@ from PIL import Image, ImageCms
 
 import artboard_cutter_gui_advanced as gui
 from src.artboard_cutter_core import source_state
+from src.artboard_cutter_core.errors import ExportError
+from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.jobs import save_job
 from src.artboard_cutter_core.output_io import OutputPlan, StagedOutputSet
 from src.artboard_cutter_core.profiles import create_artwork_profiles
@@ -22,6 +24,7 @@ from src.artboard_cutter_core.source_state import (
     SourcePage,
     source_revision,
 )
+from src.artboard_cutter_core.verification import verify_pdf_output
 from tests.test_queue_safety import QueueWindowTestCase
 
 
@@ -61,6 +64,43 @@ class SourceFingerprintTests(unittest.TestCase):
 
         with self.assertRaises(gui.PreflightCancelled):
             source_revision(self.path, check_cancelled=cancel)
+
+    def test_direct_export_pins_the_source_before_opening_it(self):
+        path = self.root / "artwork.png"
+        dest = self.root / "artwork_1.pdf"
+        Image.new("RGB", (144, 72), "red").save(path, compress_level=0)
+        changed = self.root / "changed.png"
+        Image.new("RGB", (144, 72), "tan").save(changed, compress_level=0)
+        dest.write_bytes(b"previous")
+        opts = ExportOptions(0, [50.8], 25.4, 0, 72, self.root, overwrite=True, preserve_vectors=True)
+        called = []
+
+        def replace_after_read(*args, **kwargs):
+            result = verify_pdf_output(*args, **kwargs)
+            edit_in_place(path, changed.read_bytes())
+            called.append(True)
+            return result
+
+        with (
+            patch("src.artboard_cutter_core.lossless_tiff_pdf.verify_pdf_output", replace_after_read),
+            self.assertRaisesRegex(ExportError, "Source changed"),
+        ):
+            process_file(path, opts)
+        self.assertEqual(called, [True])
+        self.assertEqual(dest.read_bytes(), b"previous")
+
+    def test_reusing_a_plan_cannot_export_a_different_source(self):
+        a = self.root / "one.png"
+        b = self.root / "two.png"
+        Image.new("RGB", (72, 72), "red").save(a)
+        Image.new("RGB", (72, 72), "blue").save(b)
+        dest = self.root / "print_1.pdf"
+        dest.write_bytes(b"approved")
+        plan = replace(OutputPlan.capture([dest], cleanup_stale=False), source=(a, source_revision(a)))
+        opts = ExportOptions(0, [25.4], 25.4, 0, 72, self.root, output_name="print", output_plan=plan, overwrite=True)
+        with self.assertRaisesRegex(ExportError, "source|Source"):
+            process_file(b, opts)
+        self.assertEqual(dest.read_bytes(), b"approved")
 
 
 class QueueRevisionTests(QueueWindowTestCase):

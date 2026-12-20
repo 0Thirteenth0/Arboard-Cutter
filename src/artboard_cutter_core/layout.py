@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
+
+from .units import fmt_mm
 
 MAX_PANELS = 999
 
@@ -19,8 +22,99 @@ def panel_width_tokens(text: str) -> list[str]:
 
 
 def format_panel_widths(widths: list[float]) -> str:
-    """The editable widths are also the saved and exported measurements."""
+    """Serialize the measurements without rounding the saved or exported sizes."""
     return " ".join(str(width).removesuffix(".0") for width in widths)
+
+
+def format_panel_label(width: float) -> str:
+    """Use the same compact dimensions in the editor and activity log."""
+    return f"{width:.3g}" if 0 < abs(width) < 0.001 else fmt_mm(width)
+
+
+@dataclass(frozen=True)
+class PanelWidthText:
+    """Keep the editable millimetre labels separate from the measurements."""
+
+    exact: str = ""
+    display: str = ""
+    # Each hidden measurement owns a span of the displayed text. Two equal
+    # labels can carry different measurements, even for evenly split panels.
+    _spans: tuple[tuple[int, int, str], ...] = ()
+
+    @classmethod
+    def from_saved(cls, text: str) -> PanelWidthText:
+        try:
+            widths = parse_widths_list(text)
+        except ValueError:
+            return cls(text, text)  # Leave an incomplete job editable.
+        labels = iter(widths)
+        spans = []
+        offset = 0
+
+        def compact(match):
+            nonlocal offset
+            label = format_panel_label(next(labels))
+            if label != match[0]:
+                start = match.start() + offset
+                spans.append((start, start + len(label), match[0]))
+                offset += len(label) - len(match[0])
+            return label
+
+        display = re.sub(r"[^,\s]+", compact, text)
+        return cls(text, display, tuple(spans))
+
+    def edited(self, text: str, *, index: int | None = None) -> PanelWidthText:
+        """Apply one insertion or deletion at the entry's actual cursor index."""
+        if text == self.display:
+            return self
+        if not self._spans:
+            return PanelWidthText(text, text)
+
+        delta = len(text) - len(self.display)
+        if index is None:
+            # Whole-text callers can replace an arbitrary range. Widget edits
+            # always supply an index, including when labels are identical.
+            index = 0
+            while index < min(len(text), len(self.display)) and text[index] == self.display[index]:
+                index += 1
+            stop = len(self.display)
+            while stop > index and stop + delta > index and text[stop + delta - 1] == self.display[stop - 1]:
+                stop -= 1
+        else:
+            stop = index + max(0, -delta)
+
+        spans = []
+        for start, end, value in self._spans:
+            if start >= stop:
+                start += delta
+                end += delta
+            elif end > index:
+                continue  # The measurement itself was edited.
+            spans.append((start, end, value))
+        exact = self._extract(text, spans, 0, len(text))
+        return PanelWidthText(exact, text, tuple(spans))
+
+    def selection(self, first: int, last: int) -> str:
+        """Copy whole values at full precision and partial selections as shown."""
+        return self._extract(self.display, self._spans, first, last)
+
+    @staticmethod
+    def _extract(text, spans, first, last):
+        parts = []
+        cursor = first
+        for start, end, value in spans:
+            if start < first or end > last:
+                continue
+            # A space-to-comma replacement briefly merges two labels. Keep
+            # both spans but use them only when they are whole tokens again.
+            if start and not (text[start - 1].isspace() or text[start - 1] == ","):
+                continue
+            if end < len(text) and not (text[end].isspace() or text[end] == ","):
+                continue
+            parts.extend((text[cursor:start], value))
+            cursor = end
+        parts.append(text[cursor:last])
+        return "".join(parts)
 
 
 @dataclass(frozen=True)
@@ -174,10 +268,15 @@ def compute_panel_layout(
 
     layout: list[PanelLayout] = []
     cursor = bleed_eff
+    correction = 0.0
 
     for idx, width in enumerate(widths):
         content_left = cursor
-        content_right = cursor + width
+        # Compensated summation keeps half-pixel cuts stable across long
+        # runs while retaining a single shared coordinate at every join.
+        step = width - correction
+        content_right = cursor + step
+        correction = (content_right - cursor) - step
 
         if mode == "left":
             # Left-overlap mode keeps the preceding panel's right edge at its

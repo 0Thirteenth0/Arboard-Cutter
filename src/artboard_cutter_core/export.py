@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .concurrency import PDF_OPERATION_LOCK
 from .errors import ExportCancelled, ExportError, error_message
-from .layout import compute_panel_layout
+from .layout import compute_panel_layout, format_panel_label
 from .logging_config import get_logger, log_event
 from .lossless_tiff_pdf import export_lossless_image_pdf, inspect_lossless_tiff
 from .output_io import OutputPlan, build_output_paths, protect_sources
+from .overlap_marks import DEFAULT_MARK_OPACITY, mark_length_mm, parse_mark_opacity
 from .pdf_io import open_pdf_robust
 from .profiles import validate_output_name
 from .raster_export import export_artboards_streaming_from_src
+from .source_state import check_source, source_revision
 from .units import mm_to_pt, pt_to_mm
 from .validation import validate_export_values
 from .vector_export import export_artboards_vector_uniform
@@ -41,6 +43,8 @@ class ExportOptions:
     rendering_intent: str = "Perceptual"
     verify_outputs: bool = True
     output_plan: OutputPlan | None = None
+    overlap_marks: bool = False
+    overlap_mark_opacity: int = DEFAULT_MARK_OPACITY
 
 
 @dataclass(frozen=True)
@@ -55,11 +59,29 @@ def process_file(file_path: Path, options: ExportOptions, log_cb=None) -> Export
         return _process_file_locked(file_path, options, log_cb=log_cb)
 
 
+def _approved_source(path: Path, options: ExportOptions) -> tuple[Path, str]:
+    """Bind direct calls and preflighted jobs to the file the writer opens."""
+    if options.output_plan and options.output_plan.source:
+        approved, revision = options.output_plan.source
+        if approved.resolve() != path.resolve():
+            raise ValueError("The source file differs from the approved output plan.")
+        check_source(path, revision, check_content=False)
+        if "|" in revision:
+            return path, revision
+
+    def check_cancelled():
+        if options.cancel_check and options.cancel_check():
+            raise ExportCancelled("Export cancelled.")
+
+    return path, source_revision(path, check_cancelled=check_cancelled if options.cancel_check else None)
+
+
 def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -> ExportResult:
     app_logger = get_logger("export", filename="export.log")
     vector_logger = get_logger("vector_export", filename="vector_mode.log")
 
     try:
+        approved_source = _approved_source(file_path, options)
         # A display pixmap loses high-depth and transparent sample values.
         suffix = file_path.suffix.lower()
         native_image = options.preserve_vectors and (
@@ -68,6 +90,8 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
             )
         )
         src = None if native_image else open_pdf_robust(file_path)
+    except ExportCancelled:
+        raise
     except Exception as e:
         reason = error_message(e)
         log_event(app_logger, 40, "source_open_failed", file=str(file_path), error=reason)
@@ -104,6 +128,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
         )
 
         bleed_eff = values.bleed_mm
+        opacity = parse_mark_opacity(options.overlap_mark_opacity) if options.overlap_marks else 0
         panel_layout, target_w_mm, overlap_mm = compute_panel_layout(
             values.widths_mm,
             bleed_eff,
@@ -131,7 +156,14 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 f"Bleed: {values.bleed_mm:.1f} mm   Overlap: {overlap_mm:.1f} mm   "
                 f"Mode: {values.overlap_mode}   Height: {values.height_mm:.1f} mm   Artboards: {len(values.widths_mm)}"
             )
-            log_cb(f"Widths: {', '.join(str(int(w)) if float(w).is_integer() else str(w) for w in values.widths_mm)} mm")
+            log_cb(f"Widths: {', '.join(map(format_panel_label, values.widths_mm))} mm")
+            if options.overlap_marks:
+                if not opacity:
+                    log_cb("Overlap marks off at 0% opacity.")
+                elif bleed_eff > 0 and overlap_mm > 0 and len(panel_layout) > 1:
+                    log_cb(f"Overlap marks: {mark_length_mm(bleed_eff):g} mm from each outer edge at {opacity}% opacity.")
+                else:
+                    log_cb("Overlap marks skipped. They require bleed, overlap and at least two panels.")
             if preserve_vectors and not native_image and options.vector_fit_mode == "width":
                 page = src.load_page(options.page_index)
                 scale = (target_w_pt / float(page.rect.width)) if page.rect.width else 1.0
@@ -164,6 +196,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
             build_output_paths(outdir, base_name, len(panel_layout), export_fmt, preserve_vectors=preserve_vectors),
             cleanup_stale=options.cleanup_stale,
         )
+        plan = replace(plan, source=approved_source)
         protect_sources([plan], [file_path])
 
         if native_image:
@@ -175,6 +208,8 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 bleed_mm=values.bleed_mm,
                 overlap_mm=values.overlap_mm,
                 overlap_mode=values.overlap_mode,
+                overlap_marks=options.overlap_marks,
+                overlap_mark_opacity=opacity,
                 base_name=base_name,
                 outdir=outdir,
                 fit_mode=options.vector_fit_mode,
@@ -197,6 +232,8 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 outdir,
                 fit_mode=options.vector_fit_mode,
                 page_index=options.page_index,
+                overlap_marks=options.overlap_marks,
+                overlap_mark_opacity=opacity,
                 log_cb=log_cb,
                 structured_logger=vector_logger,
                 output_plan=plan,
@@ -226,6 +263,8 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 cancel_check=options.cancel_check,
                 color_mode=values.color_mode,
                 source_path=file_path,
+                overlap_marks=options.overlap_marks,
+                overlap_mark_opacity=opacity,
                 icc_mode=options.icc_mode,
                 icc_profile_path=options.icc_profile_path,
                 rendering_intent=options.rendering_intent,

@@ -12,15 +12,16 @@ import pymupdf as fitz
 import tifffile
 from PIL import Image, ImageCms
 
-from src.artboard_cutter_core.errors import ExportError
+from src.artboard_cutter_core.errors import ExportCancelled, ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.lossless_png import (
     inspect_lossless_png,
+    inspect_raster_png,
     png_orientation,
     png_profile,
     read_lossless_png,
 )
-from src.artboard_cutter_core.pdf_io import open_pdf_robust
+from src.artboard_cutter_core.pdf_io import checked_png_page, open_pdf_robust
 from src.artboard_cutter_core.vector_export import export_artboards_vector_uniform
 
 
@@ -106,6 +107,36 @@ class LosslessMetadataTests(unittest.TestCase):
                 with fitz.open(self.export(self.png)) as doc:
                     self.assertEqual(doc[0].rect, fitz.Rect(0, 0, 144, 144))
 
+    def test_unitless_tiff_preserves_relative_density_in_preview_and_width_fit(self):
+        source = self.root / "aspect.tif"
+        samples = np.full((50, 100, 3), (123, 456, 789), dtype=np.uint16)
+        for ratio, height in (((2, 1), 144), ((600, 300), 144), ((1, 2), 36), ((72, 72), 72)):
+            with self.subTest(ratio=ratio):
+                tifffile.imwrite(source, samples, photometric="rgb", resolution=ratio, resolutionunit="NONE")
+                with open_pdf_robust(source) as doc:
+                    rect = doc.load_page(0).rect
+                    self.assertAlmostEqual(rect.height / rect.width, height / 144)
+                    if ratio[0] == ratio[1]:
+                        self.assertEqual(rect.width, 75)
+                with fitz.open(self.export(source)) as doc:
+                    self.assertEqual(doc[0].rect, fitz.Rect(0, 0, 144, height))
+                    image = doc[0].get_images()[0][0]
+                    self.assertEqual(doc.xref_stream(image), samples.astype(">u2").tobytes())
+
+    def test_conflicting_tiff_ink_count_cannot_replace_existing_cmyk_panel(self):
+        source = self.root / "separated.tif"
+        samples = np.full((50, 100, 4), 321, dtype=np.uint16)
+        tifffile.imwrite(source, samples, photometric="separated", extratags=[(334, "H", 1, 4, False)])
+        output = self.export(source)
+        previous = output.read_bytes()
+        tifffile.imwrite(source, samples, photometric="separated", extratags=[(334, "H", 1, 3, False)])
+        for preserve in (True, False):
+            with self.subTest(lossless=preserve):
+                options = ExportOptions(0, [50.8], 25.4, 0, 72, self.root, preserve_vectors=preserve, overwrite=True)
+                with self.assertRaisesRegex(ExportError, "CMYK inks"):
+                    process_file(source, options)
+                self.assertEqual(output.read_bytes(), previous)
+
     def test_bad_icc_crc_is_rejected_and_orientation_checks_skip_icc_bytes(self):
         chunk = _chunk(b"iCCP", b"test\x00\x00" + zlib.compress(self.profile))
         damaged = chunk[:-1] + bytes([chunk[-1] ^ 1])
@@ -113,6 +144,98 @@ class LosslessMetadataTests(unittest.TestCase):
         self.assertEqual(png_orientation(self.png), 1)
         with self.assertRaisesRegex(ValueError, "ICC profile"):
             inspect_lossless_png(self.png)
+
+    def test_raster_rejects_corrupt_png_pixels_and_profiles_before_replacing_output(self):
+        opts = ExportOptions(0, [50.8], 25.4, 0, 72, self.root, export_fmt="tiff", overwrite=True)
+        panel, = process_file(self.png, opts).output_paths
+        previous = panel.read_bytes()
+        compressed = zlib.compress((b"\0" + b"\xff\x00\x00" * 144) * 72)
+        profile = _chunk(b"iCCP", b"test\x00\x00" + zlib.compress(self.profile))
+        chunks = {
+            "broken checksum": _chunk(b"IDAT", compressed)[:-4] + bytes(4),
+            "broken payload": _chunk(b"IDAT", compressed[:-1] + bytes([compressed[-1] ^ 1])),
+            "incomplete stream": _chunk(b"IDAT", compressed[:-2]),
+            "missing rows": _chunk(b"IDAT", zlib.compress(b"\0" * (144 * 3 + 1))),
+            "bad filter": _chunk(b"IDAT", zlib.compress((b"\x05" + bytes(144 * 3)) * 72)),
+            "bad transparency": _chunk(b"tRNS", b"\0") + _chunk(b"IDAT", compressed),
+            "unknown critical chunk": _chunk(b"TEST", b"") + _chunk(b"IDAT", compressed),
+            "broken profile": profile[:-4] + bytes(4) + _chunk(b"IDAT", compressed),
+        }
+        for label, data in chunks.items():
+            with self.subTest(label=label):
+                self.png.write_bytes(self.original[:33] + data + _chunk(b"IEND", b""))
+                with self.assertRaisesRegex(ExportError, "PNG"):
+                    process_file(self.png, opts)
+                self.assertEqual(panel.read_bytes(), previous)
+
+    def test_adam7_split_across_individual_bytes_and_cancellable(self):
+        header = _chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 3, 8, 0, 0, 0, 1))
+        # A 3x3 square skips the two passes that start at x=4 or y=4.
+        encoded = zlib.compress(bytes([0, 1, 0, 3, 0, 7, 9, 0, 2, 0, 8, 0, 4, 5, 6]))
+        chunks = b"".join(_chunk(b"IDAT", bytes([n])) for n in encoded)
+        self.png.write_bytes(self.original[:8] + header + chunks + _chunk(b"IEND", b""))
+        with self.assertRaises(ExportCancelled):
+            inspect_raster_png(self.png, cancel_check=lambda: True)
+        side = 3 * 25.4 / 72
+        opts = ExportOptions(0, [side], side, 0, 72, self.root, export_fmt="tiff")
+        panel, = process_file(self.png, opts).output_paths
+        np.testing.assert_array_equal(tifffile.imread(panel)[:, :, 0], np.arange(1, 10).reshape(3, 3))
+
+    def test_indexed_png_requires_a_complete_palette(self):
+        header = _chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 1, 3, 0, 0, 0))
+        data = _chunk(b"IDAT", zlib.compress(b"\0\0")) + _chunk(b"IEND", b"")
+        for palette in (b"", _chunk(b"PLTE", b"abcde"), _chunk(b"PLTE", b"abc" * 3)):
+            self.png.write_bytes(self.original[:8] + header + palette + data)
+            with self.subTest(palette=palette), self.assertRaisesRegex(ValueError, "palette"):
+                inspect_raster_png(self.png)
+            with self.subTest(palette=palette), self.assertRaisesRegex(ValueError, "palette"):
+                inspect_lossless_png(self.png)
+
+    def test_raster_ignores_padding_after_the_zlib_checksum_inside_idat(self):
+        payload = zlib.compress((bytes([0]) + bytes([42]) * (144 * 3)) * 72)
+        source = self.original[:33] + _chunk(b"IDAT", payload + bytes(6)) + _chunk(b"IEND", b"")
+        self.png.write_bytes(source)
+        with open_pdf_robust(self.png) as doc, checked_png_page(doc.load_page(0), self.png) as (page, _):
+            self.assertEqual(page.get_pixmap().pixel(5, 5), (42, 42, 42))
+        opts = ExportOptions(0, [50.8], 25.4, 0, 72, self.root, export_fmt="tiff")
+        panel, = process_file(self.png, opts).output_paths
+        self.assertTrue((tifffile.imread(panel) == 42).all())
+        self.assertEqual(self.png.read_bytes(), source)
+
+    def test_missing_palette_entry_cannot_be_silently_replaced_by_black(self):
+        palette = _chunk(b"PLTE", bytes((32, 146, 220)))
+        for depth in (1, 2, 4, 8):
+            header = _chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, depth, 3, 0, 0, 0))
+            body = zlib.compress(bytes((0, 1 << (8 - depth))))
+            self.png.write_bytes(self.original[:8] + header + palette + _chunk(b"IDAT", body) + _chunk(b"IEND", b""))
+            for lossless in (False, True):
+                with self.subTest(depth=depth, lossless=lossless), self.assertRaisesRegex(ExportError, "palette"):
+                    process_file(self.png, ExportOptions(0, [25.4], 25.4, 0, 72, self.root,
+                                                         preserve_vectors=lossless, overwrite=True))
+        self.assertFalse(list(self.root.glob("*.pdf")))
+
+    def test_short_palette_with_valid_indexes_keeps_large_profile_and_alpha(self):
+        profile = _large_profile(self.profile)
+        image = Image.new("P", (8, 8))
+        image.putpalette(bytes([11, 12, 13, 78, 89, 90]))
+        image.putpixel((7, 7), 1)
+        image.save(self.png, icc_profile=profile, transparency=0, bits=8)
+        self.assertEqual(inspect_raster_png(self.png)[0], profile)
+        spec, _, blocks = read_lossless_png(self.png, 0)
+        self.assertEqual(spec.icc_profile, profile)
+        _, block = next(blocks())
+        np.testing.assert_array_equal(block[7, 7], (78, 89, 90, 255))
+        np.testing.assert_array_equal(block[0, 0], (11, 12, 13, 0))
+
+    def test_png_with_early_exif_still_requires_a_complete_end_chunk(self):
+        exif = Image.Exif()
+        exif[274] = 1
+        self.image.save(self.png, exif=exif)
+        self.png.write_bytes(self.png.read_bytes()[:-4])
+        for lossless in (False, True):
+            with self.subTest(lossless=lossless), self.assertRaisesRegex(ExportError, "PNG"):
+                process_file(self.png, ExportOptions(0, [50.8], 25.4, 0, 72, self.root,
+                                                     preserve_vectors=lossless, overwrite=True))
 
     def test_raster_budget_is_checked_before_pixel_decode(self):
         with (

@@ -6,12 +6,14 @@ import tempfile
 import tkinter as tk
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
 
-from src.artboard_cutter_core.jobs import load_job
+from src.artboard_cutter_core.jobs import load_job, save_job
 from src.artboard_cutter_core.layout import (
+    PanelWidthText,
     add_evenly_distributed_panel,
     compute_panel_layout,
     parse_widths_list,
@@ -23,6 +25,15 @@ from src.artboard_cutter_core.profiles import ArtworkProfile
 
 
 class PanelLimitTests(unittest.TestCase):
+    def test_width_labels_preserve_separators_tiny_values_and_incomplete_input(self):
+        text = "12.500000000000002, 0.0004  50"
+        widths = PanelWidthText.from_saved(text)
+        self.assertEqual(widths.display, "12.5, 0.0004  50")
+        self.assertEqual(widths.exact, text)
+        incomplete = widths.edited("12.5, -  50")
+        self.assertEqual(incomplete.exact, "12.500000000000002, -  50")
+        self.assertEqual(PanelWidthText.from_saved(incomplete.exact).display, incomplete.exact)
+
     def test_limit_before_building_the_panel_set(self):
         widths = [10.0] * 999
         self.assertEqual(len(redistribute_panel_widths(5000, 999)), 999)
@@ -70,6 +81,52 @@ class PanelEditorTests(unittest.TestCase):
         with patch("artboard_cutter_gui_advanced.messagebox.showerror"):
             self.app.on_set_panel_count()
         self.assertEqual(self.app.widths_var.get(), "1000")
+
+    def test_three_equal_widths_hide_float_noise_in_the_entry(self):
+        app = self.app
+        app.widths_var.set("2257.383")
+        app.panel_count_var.set("3")
+        app.on_set_panel_count()
+        self.assertEqual(app.widths_entry.get(), "752.461 752.461 752.461")
+        profile = app._profiles[app._active_iid]
+        self.assertEqual(app._validate_profile_for_export(profile).widths_mm, redistribute_panel_widths(2257.383, 3))
+
+    def test_compact_widths_keep_precision_across_job_reload_and_partial_edits(self):
+        app = self.app
+        app.panel_count_var.set("2")
+        app.on_set_panel_count()
+        app.on_add_panel()
+        self.assertEqual(app.widths_entry.get(), "333.333 333.333 333.333")
+        expected = redistribute_panel_widths(1000, 3)
+        with tempfile.TemporaryDirectory() as td:
+            job = Path(td) / "thirds.artboard-job"
+            save_job(job, [app._profiles[app._active_iid]])
+            [profile] = load_job(job)
+        app.widths_var.set("80 20")
+        app._profiles[app._active_iid] = profile
+        app._load_profile_into_settings(app._active_iid, refresh_image=False)
+        self.assertEqual(app.widths_entry.get(), "333.333 333.333 333.333")
+        app.height_var.set("700")
+        self.assertEqual(app._validate_profile_for_export(profile).widths_mm, expected)
+        self.assertIn("1000 x 700", app.preview_var.get())
+        app.widths_entry.delete(8, 15)
+        app.widths_entry.insert(8, "12.34567")
+        self.assertEqual(app.widths_entry.get(), "333.333 12.34567 333.333")
+        self.assertEqual(app._validate_profile_for_export(profile).widths_mm, [expected[0], 12.34567, expected[2]])
+
+    def test_drag_uses_exact_widths_but_displays_three_decimals(self):
+        app = self.app
+        app.panel_count_var.set("3")
+        app.on_set_panel_count()
+        app._preview_view = {"scale": 3, "x0": 0, "y0": 0, "page_h_mm": 600}
+        app._preview_edge_targets = [{"edge_index": 0, "x_mm": 1000 / 3}]
+        app._preview_left_press(SimpleNamespace(x=1000, y=100))
+        app._preview_left_drag(SimpleNamespace(x=1001, y=100))
+        app._preview_left_release()
+        self.assertEqual(app.widths_entry.get(), "333.667 333 333.333")
+        widths = app._validate_profile_for_export(app._profiles[app._active_iid]).widths_mm
+        self.assertAlmostEqual(widths[0], 1001 / 3, places=10)
+        self.assertAlmostEqual(sum(widths), 1000, places=10)
 
     def test_repeated_redistribution_and_add_preserve_exported_width(self):
         app = self.app

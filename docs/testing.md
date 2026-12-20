@@ -89,6 +89,30 @@ Run these checks after `tkinter.Tk()` works locally:
   readable in every theme.
 - Export both Raster and Lossless PDF with `Shared` and `Left` overlap modes. Compare
   panel dimensions and visible overlap zones against the live preview.
+- Test two panels with 5 mm bleed and 10 mm overlap. Enable **Overlap marks**.
+  Change **Opacity (%)** with the keyboard and arrows. Check 0%, 1%, 20%, 37%
+  and 100% on both light and dark artwork. At 0% both strokes disappear.
+  Check that each visible mark starts at the outer edge and extends 2.5 mm
+  inward. Shared uses both receiving edges, Left only the left panel.
+- Open a marked and an unmarked PDF in Poppler and MuPDF. The full page,
+  CropBox and BleedBox retain the outside bleed. Clip both files to the
+  TrimBox and compare the finished artwork. Every join keeps its overlap.
+- Reopen a job containing `25.44224 25.44242 30` and delete the first width.
+  The first surviving value should save as `25.44242` and produce 301 pixels
+  at 300 DPI with no bleed or overlap. Repeat with a separator change,
+  copy, paste, undo and redo. Confirm Activity uses compact width labels.
+- Enter `100 -50` and press Set. The invalid list should stay intact. For
+  widths `35 65`, type a count of 3 without applying it. Start export,
+  Ctrl+Enter and Retry / Resume should preserve the layout and write no files.
+- Export 100 widths of 50 mm at 150 DPI to TIFF and JPG with no bleed or
+  overlap. Check 29,528 total columns. For fractional overlap, compare the
+  duplicated TIFF columns before applying marks. Include a join that crosses
+  a render tile in a wide image and check the top and bottom rows.
+- Fit 999 panels, zoom and pan to a middle seam and move it. Confirm the
+  highlighted join follows the pointer and only its two widths change.
+- Save and reopen the job and a preset. Verify the percentage on each row.
+  At 150 DPI with 1 mm bleed, JPG should warn and suppress the marks.
+  Switch to PDF and verify that the preview and export show the marks.
 - In Lossless PDF mode, test both PDF/AI-compatible PDF content and raster image
   inputs. Raster images should stay embedded raster content inside PDF panels,
   not become traced vector paths.
@@ -167,7 +191,7 @@ closed and that a separate Illustrator session stays open after a timeout.
 
 On 16 December 2026 the full Windows suite ran **228 tests with zero failures or skips**. The standalone build at `dist/verified-review-fixes/ArtboardCutter.exe` passed `--self-test`, including the rotated printable annotation, hidden layer, pending recovery job and full-depth TIFF checks. Compilation, dependency checks, selected Ruff checks and Git whitespace checks passed.
 
-| Finding from the [second review](program-review-2026-12-16.md) | Verified behavior | Regression coverage |
+| Finding from the second review | Verified behavior | Regression coverage |
 | --- | --- | --- |
 | 1. Job save safety | Restricted job extensions. Queued and importing files, aliases, hard links and another window's recovery file were protected. Legacy and current job files remained writable. | [Jobs](../tests/test_jobs.py), [queue](../tests/test_queue_safety.py) |
 | 2. Illustrator ownership | Reused open documents. Simulated edits, ambiguous identity, concurrent activity and timeouts left user documents and processes alone. | [Illustrator](../tests/test_illustrator_integration.py) |
@@ -280,6 +304,39 @@ window changes fell from 2.92 to 1.73 seconds, including a fixed 210 ms
 settling interval in each trial. The median of the three wheel-zoom medians
 fell from 7.97 to 4.19 ms. These measurements include Tk event dispatch.
 They do not measure display refresh rate or physical input latency.
+
+## Export regression checks
+
+For the focused checks, run these commands with Poppler's `pdftoppm` on PATH.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest tests.test_pdf_pixel_grid tests.test_raster_panel_grid tests.test_area_sampling tests.test_raster_sampling
+.\.venv\Scripts\python.exe -m unittest tests.test_solid_fidelity tests.test_jpeg_fidelity tests.test_lossless_metadata tests.test_icc_fidelity tests.test_publication_fidelity
+.\.venv\Scripts\python.exe -m unittest tests.test_overlap_marks tests.test_overlap_native tests.test_overlap_opacity tests.test_marked_raster_verification tests.test_overlap_gui tests.test_width_edits
+```
+
+- Render the fine checkerboard fixtures at their native DPI in MuPDF and Poppler.
+  Check the pixel dimensions and interior detail in addition to the page size.
+  Repeat with a nonzero CropBox origin, rotation and UserUnit.
+- Assemble adjacent TIFF strips on the same full-sheet grid. Compare the
+  duplicated pixels to a single-panel export and calculate the expected
+  half-bleed marks separately. Include the first and last rows of each strip.
+- Test a solid crop and a varied crop. Damaging one encoded TIFF pixel,
+  the staged profile or the JPEG data must leave the previous panel set intact.
+  Try a truncated JPEG with a valid EXIF thumbnail and a PNG with a corrupt
+  image checksum, missing palette color or incomplete end marker.
+- In a saved queue, change a panel count without applying it. Check that
+  reopening the job retains the pending edit and blocks export until resolved.
+- Run the portable executable with `--self-test` in an isolated writable
+  folder and check the process exit code. This includes a scaled long vector
+  and a rotated JPEG whose CMYK profile spans multiple APP2 segments.
+  The external reader comparisons still require the Python test suite.
+
+When checking a premultiplied TIFF, compare the alternate image stream, both
+soft masks and the complete ICC profile to the original data. Compare the
+painted image in each reader to an independently unpremultiplied control in
+that same reader. Exclude only the expected mark footprints from the artwork
+comparison. Separately compare the marks with an unmarked control.
 
 ## Diff Artifacts
 

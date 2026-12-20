@@ -2,10 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    import pymupdf as fitz
-except ImportError:
-    import fitz  # type: ignore
+import pymupdf as fitz
 
 from artboard_cutter_gui_advanced import App, process_file
 from src.artboard_cutter_core.profiles import ArtworkProfile

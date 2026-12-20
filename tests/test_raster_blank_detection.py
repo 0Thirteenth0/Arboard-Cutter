@@ -3,7 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import numpy as np
 import pymupdf as fitz
@@ -12,6 +12,7 @@ from PIL import Image
 from src.artboard_cutter_core.errors import ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.units import mm_to_pt
+from src.artboard_cutter_core.verification import pixmap_is_unicolor
 
 
 class RasterBlankDetectionTests(unittest.TestCase):
@@ -30,6 +31,19 @@ class RasterBlankDetectionTests(unittest.TestCase):
             page.draw_rect((seam, 0, 2 * seam, 72), color=None, fill=(0, 1, 0))
             doc.save(src)
         return src
+
+    def test_uniform_check_reads_native_samples_including_the_last_pixel(self):
+        # MuPDF's per-pixel Python property can take minutes on a solid print.
+        with patch.object(fitz.Pixmap, "is_unicolor", new_callable=PropertyMock) as slow:
+            for space in (fitz.csGRAY, fitz.csRGB, fitz.csCMYK):
+                with self.subTest(channels=space.n):
+                    color = bytes(range(1, 1 + space.n))
+                    data = color * (257 * 517)
+                    flat = fitz.Pixmap(space, 257, 517, data, False)
+                    changed = fitz.Pixmap(space, 257, 517, data[:-1] + b"\xff", False)
+                    self.assertTrue(pixmap_is_unicolor(flat))
+                    self.assertFalse(pixmap_is_unicolor(changed))
+            slow.assert_not_called()
 
     def test_solid_adjacent_panels_pass_at_fractional_and_integral_probe_seams(self):
         # The 12 DPI probe puts the first seam at 47.24 px or 60 px.

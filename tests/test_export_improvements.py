@@ -3,12 +3,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pymupdf as fitz
 from PIL import Image, ImageCms
-
-try:
-    import pymupdf as fitz
-except ImportError:
-    import fitz  # type: ignore
 
 from src.artboard_cutter_core.errors import ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file

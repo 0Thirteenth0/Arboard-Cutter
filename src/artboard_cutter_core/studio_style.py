@@ -93,6 +93,29 @@ def _control_images(root, style, c):
         ("", "input_bg", "border_strong"), ("disabled selected", "text_secondary", "text_secondary"),
         disabled, ("selected", "accent", "accent"), ("active", "input_bg", "accent"),
     ], circle=True)
+    switches = []
+    for state in ("", "disabled selected", "disabled", "active selected", "selected", "active"):
+        checked = "selected" in state
+        active = "active" in state
+        track = ("accent_hover" if active else "accent") if checked else ("border_strong" if active else "input_border")
+        knob = "primary_button_fg" if checked else "text_primary"
+        if "disabled" in state:
+            track, knob = "card_border", "text_secondary"
+        img = Image.new("RGB", (120, 64), c["card_bg"])
+        draw = ImageDraw.Draw(img)
+        draw.rounded_rectangle((0, 0, 119, 63), radius=32, fill=c[track])
+        x = 64 if checked else 8
+        draw.ellipse((x, 8, x + 47, 55), fill=c[knob])
+        img = img.resize((round(30 * root._ui_scale), round(16 * root._ui_scale)), Image.Resampling.LANCZOS)
+        photo = _photo(root, ("Studio.switch", state), img)
+        switches.append((state, photo) if state else photo)
+    if "Studio.switch" not in elements:
+        style.element_create("Studio.switch", "image", *switches, sticky="")
+    style.layout("Switch.TCheckbutton", [
+        ("Checkbutton.focus", {"side": "left", "children": [
+            ("Studio.switch", {"sticky": ""}),
+        ]}),
+    ])
     element("Studio.button", [
         ("", "button_bg", "button_border"), disabled, ("pressed", "selection_bg", "accent"),
         ("selected", "selection_bg", "accent"), focus, ("active", "button_hover", "border_strong"),
@@ -160,9 +183,10 @@ def style_studio(root, style, c):
     for name in ("TButton", "Accent.TButton", "Danger.TButton"):
         style.map(name, foreground=[("disabled", c["text_secondary"])])
     style.map("Tab.TButton", foreground=[("selected", c["text_primary"]), ("!selected", c["text_secondary"])])
-    style.configure("TRadiobutton", padding=(5, 3, 1, 3), background=c["card_bg"], focuscolor=c["accent"])
-    style.map("TRadiobutton", foreground=[("disabled", c["text_secondary"])],
-              background=[("active", c["card_bg"]), ("selected", c["card_bg"])])
+    for name in ("TRadiobutton", "Switch.TCheckbutton"):
+        style.configure(name, padding=(5, 3, 1, 3), background=c["card_bg"], focuscolor=c["accent"])
+        style.map(name, foreground=[("disabled", c["text_secondary"])],
+                  background=[("active", c["card_bg"]), ("selected", c["card_bg"])])
     for name in ("TEntry", "TCombobox", "PanelCount.TSpinbox"):
         style.configure(name, padding=(6, 3), fieldbackground=c["input_bg"], background=c["input_bg"],
                         insertcolor=c["text_primary"], foreground=c["text_primary"], arrowcolor=c["text_secondary"],
