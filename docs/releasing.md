@@ -26,6 +26,8 @@ For 1.4.0 the upgrade baseline is the [published 1.3.0 release](https://github.c
 
 Check the installed bytes against the portable executable, verify the shortcuts, job association and notices, and run the application self-tests. After removal, verify that the application files and registrations are gone, settings and saved jobs survive, and the portable program still works. Update the baseline version and hashes in `tools/test_installer.ps1` when preparing the next release.
 
+The installer test gives each setup, uninstall and self-test process two minutes. If one fails or times out, check the last process named in the workflow output and the final lines of its Inno Setup or self-test log, when available.
+
 Before reverting to 1.3.0, keep the original job files or save [version 1 copies](guide.md#save-job--load-job). Jobs with overlap marks enabled or an unapplied panel count use format 2 and require 1.4.0.
 
 ## Source provenance

@@ -47,6 +47,7 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "Packaged self-test failed with exit code $($process.ExitCode)." }
 
       - name: Verify installation, upgrade and removal on disposable Windows runner
+        timeout-minutes: 10
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'

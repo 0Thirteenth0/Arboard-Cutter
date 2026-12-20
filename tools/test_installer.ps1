@@ -69,9 +69,31 @@ Write-Output "Candidate setup SHA256 $((Get-FileHash -LiteralPath $setup.FullNam
 Write-Output "Portable SHA256 $portableHash"
 Write-Output "Candidate notices SHA256 $((Get-FileHash -LiteralPath $noticeArchive).Hash)"
 
-function Invoke-CheckedProcess($file, $arguments) {
-    $process = Start-Process -FilePath $file -ArgumentList $arguments -WorkingDirectory $work -WindowStyle Hidden -Wait -PassThru
-    if ($process.ExitCode -ne 0) { throw "$file exited with $($process.ExitCode)" }
+function Invoke-CheckedProcess($file, $arguments, [switch]$Installer, [int]$TimeoutSeconds = 120) {
+    $log = Join-Path $work 'packaged-self-test-error.log'
+    if ($Installer) {
+        $log = Join-Path $work ("inno-" + [guid]::NewGuid() + ".log")
+        $arguments += ' /LOG="' + $log + '"'
+    }
+    # Start-Process -Wait can block on unrelated long-lived descendants.
+    # Wait for the launcher and verify the actual installed state separately.
+    Write-Output "Starting $file $arguments"
+    $process = Start-Process -FilePath $file -ArgumentList $arguments -WorkingDirectory $work -WindowStyle Hidden -PassThru
+    try {
+        if (!$process.WaitForExit($TimeoutSeconds * 1000)) {
+            if (!$process.HasExited) { $process.Kill() }
+            throw "$file timed out after $TimeoutSeconds seconds (PID $($process.Id))"
+        }
+        if ($process.ExitCode -ne 0) { throw "$file exited with $($process.ExitCode)" }
+        Write-Output "Completed $file (exit 0)"
+    } catch {
+        if (Test-Path -LiteralPath $log) {
+            Get-Content -LiteralPath $log -Tail 40 -ErrorAction Continue
+        }
+        throw
+    } finally {
+        $process.Dispose()
+    }
 }
 
 function Assert-UserData {
@@ -95,6 +117,7 @@ function Test-JobLaunch($exe, $document, [bool]$associated) {
     # Closing the GUI legitimately updates settings. Isolate these edits
     # from the byte-for-byte checks on the user's files.
     $originalData = $env:LOCALAPPDATA
+    $app = $null
     $env:LOCALAPPDATA = Join-Path $work ([guid]::NewGuid().ToString())
     try {
         $data = Join-Path $env:LOCALAPPDATA 'ArtboardCutter'
@@ -134,10 +157,12 @@ function Test-JobLaunch($exe, $document, [bool]$associated) {
         Write-Output "PASS opened $document in $exe, checked queue, preset and normal exit"
     } finally {
         $env:LOCALAPPDATA = $originalData
+        if ($app) { $app.Dispose() }
     }
 }
 
 function Assert-Installed($dir, $expected, $hash, $hasDesktopIcon) {
+    Write-Output "Checking $expected in $dir, registration, shortcuts and notices"
     $exe = Join-Path $dir 'ArtboardCutter.exe'
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw "Wrong executable at $exe" }
     if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $expected) { throw "Wrong version at $exe" }
@@ -180,8 +205,9 @@ function Assert-NotInstalled {
 }
 
 function Test-Removal($dir) {
-    Invoke-CheckedProcess "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
-    for ($i = 0; $i -lt 40 -and (Test-Path -LiteralPath $dir); $i++) { Start-Sleep -Milliseconds 250 }
+    Invoke-CheckedProcess "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Installer
+    # The temporary uninstaller can finish removing files after its launcher exits.
+    for ($i = 0; $i -lt 120 -and (Test-Path -LiteralPath $dir); $i++) { Start-Sleep -Milliseconds 250 }
     Assert-NotInstalled
     Write-Output 'PASS removal of application directory, file association, uninstall entry and shortcuts, user files preserved'
 }
@@ -191,17 +217,17 @@ Assert-NotInstalled
 Write-Output 'PASS portable self-test before installation, no shortcuts or registrations created'
 
 Write-Output 'Clean installation at the default path with the default desktop shortcut'
-Invoke-CheckedProcess $setup.FullName $flags
+Invoke-CheckedProcess $setup.FullName $flags -Installer
 Assert-Installed $defaultDir $version $portableHash $true
 Test-JobLaunch "$defaultDir\ArtboardCutter.exe" $markedJob $true
 Test-Removal $defaultDir
 
 Write-Output "Install $previous at a custom path and decline the desktop shortcut"
-Invoke-CheckedProcess $previousSetup ($flags + ' /MERGETASKS="!desktopicon" /DIR="' + $customDir + '"')
+Invoke-CheckedProcess $previousSetup ($flags + ' /MERGETASKS="!desktopicon" /DIR="' + $customDir + '"') -Installer
 Assert-Installed $customDir $previous $previousHash $false
 foreach ($phase in 'Upgrade','Reinstall') {
     Write-Output "$phase to $version without overriding the saved path or tasks"
-    Invoke-CheckedProcess $setup.FullName $flags
+    Invoke-CheckedProcess $setup.FullName $flags -Installer
     Assert-Installed $customDir $version $portableHash $false
     if ($phase -eq 'Upgrade') { Test-JobLaunch "$customDir\ArtboardCutter.exe" $job $true }
     if (Test-Path -LiteralPath $defaultDir) { throw 'Duplicate installation.' }
