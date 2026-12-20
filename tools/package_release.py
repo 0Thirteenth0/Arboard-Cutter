@@ -35,7 +35,9 @@ def source_inputs(root: Path) -> list[str]:
         "assets/artboard_cutter.ico", "assets/artboard_cutter_icon.png", "tests/helpers.py",
         "tools/build_release.ps1", "tools/test_installer.ps1", "tools/collect_licenses.py", "tools/generate_version_metadata.py",
         "tools/generate_icon.py", "tools/package_release.py", "docs/releasing.md", "docs/testing.md",
-        "docs/screenshots/studio-1.3.png", "docs/screenshots/print-1.3.png",
+        "docs/guide.md", "docs/screenshots/print-1.3.png",
+        "docs/screenshots/studio-1.4.png", "docs/screenshots/overlap-1.4.png",
+        "docs/screenshots/harbor-1.png", "docs/screenshots/harbor-2.png", "docs/screenshots/harbor-3.png",
     }
     for pattern in ("src/**/*.py", "packaging_hooks/**/*.py", "tests/test_*.py", "assets/icons/icon_*.png",
                     "docs/releases/v*.md"):
