@@ -9,7 +9,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 class VersionMetadataTests(unittest.TestCase):
     def test_generated_release_metadata_matches_application_version(self):
-        version_info = (PROJECT_ROOT / "version_info.txt").read_text(encoding="utf-8")
+        version_info = (PROJECT_ROOT / "installer" / "version_info.txt").read_text(encoding="utf-8")
         installer_version = (PROJECT_ROOT / "installer" / "version.iss").read_text(encoding="utf-8")
         self.assertIn(f"FileVersion', '{APP_VERSION}'", version_info)
         self.assertIn(f'"{APP_VERSION}"', installer_version)

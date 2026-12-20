@@ -13,7 +13,8 @@ output/
 test_outputs/
 .__*.tmp
 *.log
-logs/*.log*
+*.artboard-job
+*.artboard-job.json
 
 # Large local artwork/test assets
 *.ai
@@ -24,21 +25,15 @@ logs/*.log*
 *.jpeg
 *.png
 
-# README/documentation screenshots
-!docs/
-!docs/**
-!docs/screenshots/
-!docs/screenshots/**
-!assets/
-!assets/**
+# Published examples, screenshots and application icons
+!/docs/examples/Harbor.pdf
+!/docs/screenshots/*.png
+!/assets/**/*.png
 
-# Keep documentation/placeholders inside log folders trackable
-!ai_logs/
-!ai_logs/**
-!logs/
-!logs/.gitkeep
-!*.md
-
-# Local release binaries and abandoned planning drafts
+# Local logs, working notes and release binaries
+/.boss/
+/ai_logs/
+/logs/
+/docs/program-review-*.md
 /release/
 /docs/project-os-drafts/

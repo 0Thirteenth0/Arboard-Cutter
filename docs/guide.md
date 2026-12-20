@@ -324,7 +324,9 @@ This rebuilds the standalone executable and compiles `installer/ArtboardCutter.i
 
 To package a separately verified executable, pass `"/DAppExePath=$absoluteExePath"` and `"/O$separateOutputDirectory"` to ISCC before the installer script. Check the input hash against the tested binary before and after compilation.
 
-`APP_VERSION` in `src/artboard_cutter_core/version.py` is the version source. `tools/generate_version_metadata.py` generates `version_info.txt` and `installer/version.iss`. `update-manifest.example.json` is only a template. Automatic update checking requires a configured HTTPS manifest URL.
+`tools/generate_version_metadata.py` reads `APP_VERSION` from `src/artboard_cutter_core/version.py` and writes `installer/version_info.txt` for PyInstaller and `installer/version.iss` for Inno Setup.
+
+Automatic update checking requires a configured HTTPS manifest URL. Use [`docs/update-manifest.example.json`](update-manifest.example.json) as a template.
 
 Build outputs (`build/`, `dist/`, `release/`), source artwork, runtime logs, and test exports stay out of Git. Share binaries separately as release assets when publishing a release.
 

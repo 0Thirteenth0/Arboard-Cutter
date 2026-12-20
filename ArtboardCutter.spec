@@ -57,5 +57,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon='assets/artboard_cutter.ico',
-    version='version_info.txt',
+    version='installer/version_info.txt',
 )

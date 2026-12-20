@@ -24,6 +24,8 @@ class ReleasePackageTests(unittest.TestCase):
             self.assertIn("tests/test_release_package.py", names)
             self.assertIn("packaging_hooks/pre_find_module_path/hook-tkinter.py", names)
             self.assertIn("installer/version.iss", names)
+            self.assertIn("installer/version_info.txt", names)
+            self.assertIn("docs/update-manifest.example.json", names)
             self.assertIn("tools/test_installer.ps1", names)
             self.assertIn("assets/artboard_cutter.ico", names)
             self.assertFalse(any(n.startswith(("ai_logs/", "build/", ".venv/", ".boss/", "release/")) for n in names))

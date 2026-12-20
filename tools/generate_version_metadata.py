@@ -49,8 +49,9 @@ def main() -> None:
   ],
 )
 """
-    (PROJECT_ROOT / "version_info.txt").write_text(version_info, encoding="utf-8")
-    (PROJECT_ROOT / "installer" / "version.iss").write_text(
+    installer = PROJECT_ROOT / "installer"
+    (installer / "version_info.txt").write_text(version_info, encoding="utf-8")
+    (installer / "version.iss").write_text(
         f'#define MyAppVersion "{APP_VERSION}"\n',
         encoding="utf-8",
     )

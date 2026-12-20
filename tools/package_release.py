@@ -30,12 +30,12 @@ def source_inputs(root: Path) -> list[str]:
     names = {
         *NOTICES, ".github/workflows/windows-build.yml", ".gitignore", "README.md", "CHANGELOG.md",
         "artboard_cutter.py", "artboard_cutter_gui_advanced.py", "ArtboardCutter.spec",
-        "requirements.txt", "requirements-dev.txt", "build_exe.bat", "version_info.txt",
-        "installer/ArtboardCutter.iss", "installer/version.iss", "update-manifest.example.json",
+        "requirements.txt", "requirements-dev.txt", "build_exe.bat",
+        "installer/ArtboardCutter.iss", "installer/version.iss", "installer/version_info.txt",
         "assets/artboard_cutter.ico", "assets/artboard_cutter_icon.png", "tests/helpers.py",
         "tools/build_release.ps1", "tools/test_installer.ps1", "tools/collect_licenses.py", "tools/generate_version_metadata.py",
         "tools/generate_icon.py", "tools/package_release.py", "docs/releasing.md", "docs/testing.md",
-        "docs/guide.md", "docs/screenshots/print-1.3.png",
+        "docs/guide.md", "docs/update-manifest.example.json", "docs/screenshots/print-1.3.png",
         "docs/screenshots/studio-1.4.png", "docs/screenshots/overlap-1.4.png",
         "docs/screenshots/harbor-1.png", "docs/screenshots/harbor-2.png", "docs/screenshots/harbor-3.png",
     }
