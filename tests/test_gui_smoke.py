@@ -1,11 +1,9 @@
 import logging
 import os
-import subprocess
 import tempfile
 import time
 import tkinter as tk
 import unittest
-from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -331,11 +329,6 @@ class GuiSmokeTests(unittest.TestCase):
     def test_preview_snapshot_across_themes(self):
         app = self._make_app_or_skip()
         try:
-            try:
-                from PIL import ImageChops, ImageGrab
-            except ImportError as exc:
-                self.skipTest(f"Pillow ImageGrab unavailable for preview screenshots: {exc}")
-
             app.deiconify()
             app.geometry("1200x850")
             # Process the window manager's first resize before capturing
@@ -348,46 +341,32 @@ class GuiSmokeTests(unittest.TestCase):
             app.export_mode_var.set("Raster")
             app.update_idletasks()
 
-            snapshots = {}
-            images = []
+            canvas = app.preview_canvas
             for theme_name in THEME_NAMES:
-                app.theme_var.set(theme_name)
-                app.update_idletasks()
-                app._update_preview()
-                app.update_idletasks()
-                item_count = len(app.preview_canvas.find_all())
-                self.assertGreater(item_count, 8, f"{theme_name}: preview canvas looks blank")
-                bbox = (
-                    app.preview_canvas.winfo_rootx(),
-                    app.preview_canvas.winfo_rooty(),
-                    app.preview_canvas.winfo_rootx() + app.preview_canvas.winfo_width(),
-                    app.preview_canvas.winfo_rooty() + app.preview_canvas.winfo_height(),
-                )
-                try:
-                    captured = ImageGrab.grab(bbox=bbox)
-                except (OSError, subprocess.CalledProcessError) as exc:
-                    self.skipTest(f"Preview screenshot capture unavailable: {exc}")
-                image = captured.convert("RGB")
-                extrema = image.getextrema()
-                if not any(lo != hi for lo, hi in extrema):
-                    self.skipTest("Desktop screenshot capture returned a uniform frame.")
-                buffer = BytesIO()
-                image.save(buffer, format="PNG")
-                snapshots[theme_name] = buffer.getvalue()
-                images.append(image)
+                with self.subTest(theme=theme_name):
+                    app.theme_var.set(theme_name)
+                    app.update_idletasks()
+                    colors = get_theme(theme_name).colors
+                    self.assertGreater(len(canvas.find_all()), 8)
+                    self.assertEqual(len(canvas.find_withtag("seam")), 1)
+                    self.assertEqual(canvas.cget("bg").lower(), colors["preview_bg"].lower())
+                    self.assertEqual(canvas.itemcget("seam", "fill").lower(), colors["preview_panel"].lower())
+                    snapshot = canvas.postscript(colormode="color")
+                    self.assertIn("%%BoundingBox", snapshot)
+                    self.assertGreater(len(snapshot), 1000)
 
-                snapshot = app.preview_canvas.postscript(colormode="color")
-                self.assertIn("%%BoundingBox", snapshot, f"{theme_name}: missing PostScript bounding box")
-                self.assertGreater(len(snapshot), 1000, f"{theme_name}: preview snapshot is unexpectedly small")
+                    if is_windows():
+                        # A desktop crop can capture another window or a previous
+                        # frame. Ask Windows to paint this specific Tk canvas.
+                        from PIL import ImageColor, ImageGrab
 
-                colors = get_theme(theme_name).colors
-                bg = app.preview_canvas.cget("bg")
-                self.assertEqual(bg.lower(), colors["preview_bg"].lower(), f"{theme_name}: preview background did not apply")
-
-            unique_snapshots = len(set(snapshots.values()))
-            if unique_snapshots == 1:
-                self.skipTest("Desktop screenshot capture did not reflect theme changes.")
-            self.assertIsNotNone(ImageChops.difference(images[0], images[-1]).getbbox())
+                        image = ImageGrab.grab(window=canvas.winfo_id()).convert("RGB")
+                        self.assertEqual(image.size, (canvas.winfo_width(), canvas.winfo_height()))
+                        self.assertEqual(image.getpixel((4, 4)), ImageColor.getrgb(colors["preview_bg"]))
+                        x, top, _, bottom = canvas.coords("seam")
+                        y = round((top + bottom) / 2)
+                        seam = [image.getpixel((round(x) + dx, y)) for dx in (-1, 0, 1)]
+                        self.assertIn(ImageColor.getrgb(colors["preview_panel"]), seam)
         finally:
             app.destroy()
 

@@ -53,7 +53,7 @@ instead of failing unrelated CI jobs.
   warning, error, and success.
 - Preview overlay contrast checks for all built-in themes.
 - Interactive GUI launch smoke test, skipped when Tk is unavailable.
-- Preview screenshot/snapshot smoke test across themes, skipped when Tk or screenshot capture is unavailable.
+- Preview snapshots for every theme. With Tk available, check the canvas and its PostScript output. On Windows, also capture the canvas directly and check the background and seam pixels.
 - Windows high-DPI scaling smoke test, skipped outside Windows or when Tk is unavailable.
 - Raster/PDF Preserve rendered pixel alignment test.
 - Raster image input through PDF Preserve mode.
