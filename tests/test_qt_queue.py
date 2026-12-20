@@ -34,7 +34,8 @@ class QueueTests(DesktopCase):
         self.wait()
         path = Path(w.profile.file_path)
         self.assertNotEqual(path, SAMPLE_PATH)
-        self.assertTrue(path.is_relative_to(self.root / "state"))
+        # Windows may give TEMP an 8.3 alias while the importer resolves long paths.
+        self.assertTrue(path.resolve(strict=True).is_relative_to((self.root / "state").resolve(strict=True)))
         self.assertEqual(path.read_bytes(), SAMPLE_PATH.read_bytes())
         self.assertEqual(w.profile.panel_widths, "1000 1000 1000")
         self.assertTrue(w.profile.overlap_marks)
@@ -107,7 +108,7 @@ class QueueTests(DesktopCase):
         w.remove_selected()
         self.wait()
         self.assertEqual(len(w.profiles), 1)
-        self.assertEqual(self.source, Path(w.profile.file_path))
+        self.assertTrue(self.source.samefile(w.profile.file_path))
         self.assertFalse(w.tree.checked)
 
     def test_latest_selected_artwork_wins_when_first_preview_is_slow(self):

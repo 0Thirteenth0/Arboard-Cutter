@@ -279,8 +279,10 @@ class WorkspaceTests(DesktopCase):
         w.methods.buttons()[1].click()
         w.percent.setText("100")
         left = proof()
-        self.assertEqual(left(100, 5), 0)
-        self.assertEqual(left(100, 115), 0)
+        self.assertEqual(c.options.overlap_mark_opacity, 100)
+        # Qt can round a one-pixel stroke to gray 1 at fractional preview scales.
+        for y in (5, 115):
+            self.assertAlmostEqual(left(100, y), 0, delta=1)
         self.assertEqual(left(110, 5), 255)
         self.assertEqual(left(130, 115), 255)
         w.mark_toggle.click()
