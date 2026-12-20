@@ -22,7 +22,7 @@ An unsigned x64 distribution contains exactly five files. Keep the standalone pr
 
 Run `.\tools\test_installer.ps1 -PackageDirectory <folder>` on a fresh GitHub-hosted Windows x64 runner. Supply the portable executable, installer and license ZIP from the same candidate. The script refuses to run on an ordinary developer workstation. Never replace a working installation to test a build. The Windows workflow also runs the script on each CI build.
 
-For 1.4.0 the upgrade baseline is the [published 1.3.0 release](https://github.com/0Thirteenth0/Arboard-Cutter/releases/tag/v1.3.0). The test downloads its installer and notices and checks their pinned hashes before use. It exercises a clean install and removal, then installs 1.3.0 at a custom path with the desktop shortcut disabled. The candidate must retain both choices through upgrade and reinstall.
+For 1.4.0 the upgrade baseline is the [published 1.3.0 release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/tag/v1.3.0). The test downloads its installer and notices and checks their pinned hashes before use. It exercises a clean install and removal, then installs 1.3.0 at a custom path with the desktop shortcut disabled. The candidate must retain both choices through upgrade and reinstall.
 
 Check the installed bytes against the portable executable, verify the shortcuts, job association and notices, and run the application self-tests. After removal, verify that the application files and registrations are gone, settings and saved jobs survive, and the portable program still works. Update the baseline version and hashes in `tools/test_installer.ps1` when preparing the next release.
 

@@ -1575,7 +1575,7 @@ class App(BaseTk):
             "Licensed under GNU AGPLv3. You may redistribute and modify this program "
             "under that license. This program comes with NO WARRANTY.\n\n"
             "License: https://www.gnu.org/licenses/agpl-3.0.html\n"
-            "Source and notices: https://github.com/0Thirteenth0/Arboard\n"
+            "Source and notices: https://github.com/0Thirteenth0/Artboard-Cutter\n"
             "See LICENSE and THIRD_PARTY_NOTICES.md in the release downloads.",
         )
 

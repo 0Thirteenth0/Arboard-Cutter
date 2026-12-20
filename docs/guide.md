@@ -28,14 +28,14 @@ Extract `ArtboardCutter-1.4.0-Licenses.zip` beside `ArtboardCutter.exe` and run 
 
 ### Verify your download
 
-Both executables are **unsigned**. Windows may display an unknown-publisher or SmartScreen warning. Follow your organization's security policy. To check that your download matches the [published release](https://github.com/0Thirteenth0/Arboard-Cutter/releases/tag/v1.4.0), open PowerShell in the download folder and run the command for the file you chose.
+Both executables are **unsigned**. Windows may display an unknown-publisher or SmartScreen warning. Follow your organization's security policy. To check that your download matches the [published release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/tag/v1.4.0), open PowerShell in the download folder and run the command for the file you chose.
 
 ```powershell
 Get-FileHash -Algorithm SHA256 .\ArtboardCutter-1.4.0-Setup.exe
 Get-FileHash -Algorithm SHA256 .\ArtboardCutter.exe
 ```
 
-Compare the result with the matching filename in [SHA256SUMS.txt](https://github.com/0Thirteenth0/Arboard-Cutter/releases/download/v1.4.0/SHA256SUMS.txt). If the values differ, discard that download and get a fresh copy from the same release.
+Compare the result with the matching filename in [SHA256SUMS.txt](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.4.0/SHA256SUMS.txt). If the values differ, discard that download and get a fresh copy from the same release.
 
 ## Quick start
 

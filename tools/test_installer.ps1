@@ -56,7 +56,7 @@ $downloads = @{
 $ProgressPreference = 'SilentlyContinue'
 foreach ($name in $downloads.Keys) {
     $file = Join-Path $work $name
-    $url = "https://github.com/0Thirteenth0/Arboard-Cutter/releases/download/v$previous/$name"
+    $url = "https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v$previous/$name"
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file -TimeoutSec 120
     if ((Get-FileHash -LiteralPath $file).Hash -ne $downloads[$name]) { throw "Checksum failure for $name" }
     Write-Output "Verified $name SHA256 $($downloads[$name])"

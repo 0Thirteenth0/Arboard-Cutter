@@ -29,7 +29,7 @@ Some upstream notices cover optional codecs that the application does not use.
 
 ## Corresponding source and rebuilding
 
-Download `ArtboardCutter-<version>-Source.zip` from the [release](https://github.com/0Thirteenth0/Arboard-Cutter/releases)
+Download `ArtboardCutter-<version>-Source.zip` from the [release](https://github.com/0Thirteenth0/Artboard-Cutter/releases)
 matching your application version. It includes the application source,
 build scripts and the official `pymupdf-1.28.2.tar.gz` and
 `mupdf-1.28.2-source.tar.gz` source distributions. MuPDF's archive includes its

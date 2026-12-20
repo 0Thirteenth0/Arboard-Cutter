@@ -30,9 +30,9 @@ PrivilegesRequired=admin
 UninstallDisplayIcon={app}\{#MyAppExeName}
 ChangesAssociations=yes
 LicenseFile=..\LICENSE
-AppPublisherURL=https://github.com/0Thirteenth0/Arboard-Cutter
-AppSupportURL=https://github.com/0Thirteenth0/Arboard-Cutter/issues
-AppUpdatesURL=https://github.com/0Thirteenth0/Arboard-Cutter/releases/latest
+AppPublisherURL=https://github.com/0Thirteenth0/Artboard-Cutter
+AppSupportURL=https://github.com/0Thirteenth0/Artboard-Cutter/issues
+AppUpdatesURL=https://github.com/0Thirteenth0/Artboard-Cutter/releases/latest
 
 [InstallDelete]
 ; The 1.2.4 installer used a version-specific path. Keep any unrelated files.

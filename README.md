@@ -6,12 +6,12 @@ Split a mural, wall graphic, or banner into numbered print panels. Set the finis
 
 | Windows x64 · v1.4.0 | Getting started |
 | --- | --- |
-| **[Download installer (.exe)](https://github.com/0Thirteenth0/Arboard-Cutter/releases/download/v1.4.0/ArtboardCutter-1.4.0-Setup.exe)** | Install or upgrade with administrator approval. Setup adds a Start menu shortcut and lets you double-click saved jobs. |
-| **[Download portable app (.exe)](https://github.com/0Thirteenth0/Arboard-Cutter/releases/download/v1.4.0/ArtboardCutter.exe)** | Extract the [license bundle (.zip)](https://github.com/0Thirteenth0/Arboard-Cutter/releases/download/v1.4.0/ArtboardCutter-1.4.0-Licenses.zip) beside `ArtboardCutter.exe`, then run it directly. No installation required. |
+| **[Download installer (.exe)](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.4.0/ArtboardCutter-1.4.0-Setup.exe)** | Install or upgrade with administrator approval. Setup adds a Start menu shortcut and lets you double-click saved jobs. |
+| **[Download portable app (.exe)](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.4.0/ArtboardCutter.exe)** | Extract the [license bundle (.zip)](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.4.0/ArtboardCutter-1.4.0-Licenses.zip) beside `ArtboardCutter.exe`, then run it directly. No installation required. |
 
-Artwork stays on your computer. Both builds include Python. They are **unsigned**, so Windows may display an unknown-publisher warning. [Verify your download](docs/guide.md#verify-your-download) against the [SHA-256 checksums](https://github.com/0Thirteenth0/Arboard-Cutter/releases/download/v1.4.0/SHA256SUMS.txt).
+Artwork stays on your computer. Both builds include Python. They are **unsigned**, so Windows may display an unknown-publisher warning. [Verify your download](docs/guide.md#verify-your-download) against the [SHA-256 checksums](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.4.0/SHA256SUMS.txt).
 
-[Latest release](https://github.com/0Thirteenth0/Arboard-Cutter/releases/latest) · [Upgrade from 1.3.0](docs/releases/v1.4.0.md#upgrading-from-130) · [User guide](docs/guide.md) · [Build from source](#development-and-builds)
+[Latest release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/latest) · [Upgrade from 1.3.0](docs/releases/v1.4.0.md#upgrading-from-130) · [User guide](docs/guide.md) · [Build from source](#development-and-builds)
 
 ![Artboard Cutter 1.4.0 in Dark Pro with the Harbor mural split into three 1,000 mm panels, overlap marks enabled and Lossless PDF selected](docs/screenshots/studio-1.4.png)
 
@@ -28,7 +28,7 @@ Artwork stays on your computer. Both builds include Python. They are **unsigned*
 
 ## Try a three-panel mural
 
-Open the [Harbor sample PDF](https://github.com/0Thirteenth0/Arboard-Cutter/raw/refs/heads/main/docs/examples/Harbor.pdf) to reproduce the screenshots. The artwork measures 3,020 × 1,520 mm, including bleed.
+Open the [Harbor sample PDF](https://github.com/0Thirteenth0/Artboard-Cutter/raw/refs/heads/main/docs/examples/Harbor.pdf) to reproduce the screenshots. The artwork measures 3,020 × 1,520 mm, including bleed.
 
 1. Choose **Add files** and open `Harbor.pdf`. Select its row in the queue.
 2. Enter `1000 1000 1000` in **Widths (mm)** and `1500` in **Height (mm)**.
@@ -65,10 +65,10 @@ python -m venv .venv
 .\.venv\Scripts\python.exe artboard_cutter_gui_advanced.py
 ```
 
-[Tests and build instructions](docs/guide.md#development-and-builds) · [Manual checks](docs/testing.md) · [Release packaging](docs/releasing.md) · [Windows builds](https://github.com/0Thirteenth0/Arboard-Cutter/actions/workflows/windows-build.yml)
+[Tests and build instructions](docs/guide.md#development-and-builds) · [Manual checks](docs/testing.md) · [Release packaging](docs/releasing.md) · [Windows builds](https://github.com/0Thirteenth0/Artboard-Cutter/actions/workflows/windows-build.yml)
 
 ## License and source
 
 Artboard Cutter is free software under the [GNU AGPLv3](LICENSE) (AGPL-3.0-only), provided without warranty. This license covers the program and leaves the rights to your artwork unchanged.
 
-[Download the full v1.4.0 source bundle](https://github.com/0Thirteenth0/Arboard-Cutter/releases/download/v1.4.0/ArtboardCutter-1.4.0-Source.zip) for the application, build scripts, and corresponding PyMuPDF and MuPDF sources. See the [project notice](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+[Download the full v1.4.0 source bundle](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.4.0/ArtboardCutter-1.4.0-Source.zip) for the application, build scripts, and corresponding PyMuPDF and MuPDF sources. See the [project notice](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md).
