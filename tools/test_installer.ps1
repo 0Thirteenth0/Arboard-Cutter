@@ -1,5 +1,8 @@
 # This script installs real software. Run only on a fresh GitHub-hosted Windows VM.
-param([Parameter(Mandatory)][string]$PackageDirectory)
+param(
+    [Parameter(Mandatory)][string]$PackageDirectory,
+    [string]$ExpectedIconSHA256
+)
 
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -8,6 +11,10 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 
 $work = Join-Path $env:RUNNER_TEMP 'Artboard installation checks'
+$proofDir = Join-Path $work 'Icon checks'
+if (!$ExpectedIconSHA256) {
+    $ExpectedIconSHA256 = (Get-FileHash -LiteralPath "$PSScriptRoot\..\assets\artboard_cutter.ico").Hash
+}
 $defaultDir = Join-Path $env:ProgramFiles 'Artboard Cutter'
 $customDir = Join-Path $work 'Custom app directory'
 $extension = 'HKLM:\Software\Classes\.artboard-job'
@@ -22,9 +29,11 @@ foreach ($path in $work,$defaultDir,$extension,$jobClass,$uninstall,$startMenu,$
     'HKCU:\Software\Classes\.artboard-job','HKCU:\Software\Classes\ArtboardCutter.Job') {
     if (Test-Path -LiteralPath $path) { throw "Runner already has application state at $path" }
 }
-New-Item -ItemType Directory -Path $work,$appDataDir -Force | Out-Null
+New-Item -ItemType Directory -Path $work,$appDataDir,$proofDir -Force | Out-Null
 $job = Join-Path $work 'Saved artwork.artboard-job'
 $markedJob = Join-Path $work 'Marked artwork.artboard-job'
+$ledJob = Join-Path $work 'Screen layout.artboard-job'
+$manualJob = Join-Path $work 'Manual layout.artboard-job'
 $source = Join-Path $work 'Original artwork.png'
 [IO.File]::WriteAllBytes($source, [Convert]::FromBase64String(
     'iVBORw0KGgoAAAANSUhEUgAAABgAAAAMCAIAAAD3UuoiAAAAH0lEQVR4nGOM6rnDQA3ARBVTGEYNIgaMBjZhMPjCCAAsqAHagAtRXgAAAABJRU5ErkJggg=='
@@ -38,20 +47,28 @@ $artwork = @{
 $artwork.overlap_marks = $true
 $artwork.overlap_mark_opacity = '37'
 @{version = 2; profiles = @($artwork)} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $markedJob -Encoding ASCII
-$userFiles = Get-FileHash -LiteralPath $settings,$job,$markedJob,$source
+$artwork.cuts = @{screen = @{x=20; y=10; width=60; height=25; anchor=4}; pieces = @()}
+@{version = 3; profiles = @($artwork)} | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $ledJob -Encoding ASCII
+$artwork.cuts = @{screen = $null; pieces = @(
+    @{x=0; y=0; width=50; height=45; group=1},
+    @{x=50; y=0; width=50; height=10; group=2},
+    @{x=50; y=35; width=50; height=10; group=2; anchor=8}
+)}
+@{version = 3; profiles = @($artwork)} | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $manualJob -Encoding ASCII
+$userFiles = Get-FileHash -LiteralPath $settings,$job,$markedJob,$ledJob,$manualJob,$source
 $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010'
 $portable = Get-Item -LiteralPath (Join-Path $PackageDirectory 'ArtboardCutter.exe')
 $version = $portable.VersionInfo.ProductVersion
 $setup = Get-Item -LiteralPath (Join-Path $PackageDirectory "ArtboardCutter-$version-Setup.exe")
 if ($setup.VersionInfo.ProductVersion.TrimEnd(' ') -ne $version) { throw 'Wrong installer version.' }
 $portableHash = (Get-FileHash -LiteralPath $portable.FullName).Hash
-$previous = '1.3.0'
+$previous = '1.4.0'
 if ([version]$version -le [version]$previous) { throw 'The upgrade candidate must be newer than the baseline.' }
-$previousHash = '03582796da4028bcc6b50ebf9d53bbe36e1778f90f3e32f88ab41a833f2b7f96'
+$previousHash = '5ACEFC928E8887E28EC21B9A4DC68550038154EE69AB681173D497D7B0D15113'
 $previousSetup = Join-Path $work "ArtboardCutter-$previous-Setup.exe"
 $downloads = @{
-    "ArtboardCutter-$previous-Setup.exe" = 'a3bcc43a892b12e01437879cbc32dd839a3a806144044dda1b29534b764200ec'
-    "ArtboardCutter-$previous-Licenses.zip" = 'e5837e84e6b6a94c3663385f8e6f083aa9ba2a0e95afa248242186cb9e23e564'
+    "ArtboardCutter-$previous-Setup.exe" = '3F87B0DC998448EB8E6B8E10A93977C914B783EFD62C9797F631768B42B007FD'
+    "ArtboardCutter-$previous-Licenses.zip" = '558E8592EF4A12CEE24157C564E92598E4A662F4A469CFB3B3DDCC1A37A5BAE0'
 }
 $ProgressPreference = 'SilentlyContinue'
 foreach ($name in $downloads.Keys) {
@@ -102,7 +119,7 @@ function Assert-UserData {
     }
 }
 
-# PyInstaller launches a second process that owns the Tk window. Normal
+# PyInstaller launches a second process that owns the desktop window. Normal
 # Process.CloseMainWindow() cannot find a hidden top-level window.
 Add-Type -Namespace InstallerTest -Name Window -MemberDefinition @'
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -140,13 +157,17 @@ function Test-JobLaunch($exe, $document, [bool]$associated) {
         $queue = Get-Content -LiteralPath $snapshot.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
         $row = $queue.profiles[0]
         if ($queue.profiles.Count -ne 1 -or $row.file_path -ne $source -or $row.panel_widths -ne '50 50' -or
-            $row.overlap_marks -ne ($document -eq $markedJob) -or
+            $row.overlap_marks -ne ($document -ne $job) -or
             ($row.overlap_marks -and $row.overlap_mark_opacity -ne '37')) { throw "Wrong queue for $document" }
-        $window = [InstallerTest.Window]::FindWindow('TkTopLevel', 'Artboard Cutter')
+        if ($document -eq $ledJob -and ($queue.version -ne 3 -or $row.cuts.screen.width -ne 60 -or
+            $row.cuts.screen.anchor -ne 4)) { throw 'Lost the LED opening.' }
+        if ($document -eq $manualJob -and ($queue.version -ne 3 -or $row.cuts.pieces.Count -ne 3 -or
+            $row.cuts.pieces[2].y -ne 35 -or $row.cuts.pieces[2].anchor -ne 8)) { throw 'Lost the Manual layout.' }
+        $window = [InstallerTest.Window]::FindWindow([NullString]::Value, 'Artboard Cutter')
         [uint32]$ownerId = 0
         if (!$window -or ![InstallerTest.Window]::GetWindowThreadProcessId($window, [ref]$ownerId) -or
             (Get-Process -Id $ownerId).Path -ne $exe) { throw 'Unexpected owner of the application window.' }
-        # WM_CLOSE allows Tk to flush the settings and remove the recovery snapshot.
+        # WM_CLOSE lets the desktop flush settings and release its recovery snapshot.
         if (![InstallerTest.Window]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) -or
             !$app.WaitForExit(30000) -or $app.ExitCode -ne 0 -or (Test-Path -LiteralPath $snapshot.FullName)) {
             throw 'Application did not close cleanly.'
@@ -161,7 +182,74 @@ function Test-JobLaunch($exe, $document, [bool]$associated) {
     }
 }
 
-function Assert-Installed($dir, $expected, $hash, $hasDesktopIcon) {
+# Exercise the shell's icon cache, not just the target and IconLocation of each link.
+Add-Type -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+
+namespace InstallerTest {
+    [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItemImageFactory {
+        IntPtr GetImage(Size size, uint flags);
+    }
+
+    public static class ShellIcon {
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+        static extern void SHCreateItemFromParsingName(string path, IntPtr context, ref Guid iid,
+            [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory item);
+        [DllImport("gdi32.dll")]
+        static extern bool DeleteObject(IntPtr obj);
+
+        public static string Read(string path, int pixels, string proof) {
+            Guid iid = typeof(IShellItemImageFactory).GUID;
+            IShellItemImageFactory item;
+            SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item);
+            IntPtr bitmap = IntPtr.Zero;
+            try {
+                bitmap = item.GetImage(new Size(pixels, pixels), 4); // SIIGBF_ICONONLY
+                using (Bitmap image = Image.FromHbitmap(bitmap))
+                using (var stream = new System.IO.MemoryStream())
+                using (var sha = SHA256.Create()) {
+                    if (image.Width != pixels || image.Height != pixels)
+                        throw new InvalidOperationException("Wrong icon size for " + path);
+                    image.Save(stream, ImageFormat.Png);
+                    byte[] png = stream.ToArray();
+                    if (!String.IsNullOrEmpty(proof)) System.IO.File.WriteAllBytes(proof, png);
+                    return BitConverter.ToString(sha.ComputeHash(png)).Replace("-", "");
+                }
+            } finally {
+                if (bitmap != IntPtr.Zero) DeleteObject(bitmap);
+                Marshal.ReleaseComObject(item);
+            }
+        }
+    }
+}
+'@ -ReferencedAssemblies System.Drawing
+
+function Assert-ShellArtwork($icon, $link, $label) {
+    $stage = if ($link -eq $desktop) { 'desktop' } else { 'start' }
+    foreach ($pixels in 16,32,48,64,96) {
+        $expectedImage = [InstallerTest.ShellIcon]::Read($icon, $pixels, '')
+        $proof = Join-Path $proofDir "$label-$stage-$pixels.png"
+        # Explorer can process the installer's shortcut notifications asynchronously.
+        for ($i = 0; $i -lt 20; $i++) {
+            $actual = [InstallerTest.ShellIcon]::Read($link, $pixels, $proof)
+            if ($actual -eq $expectedImage) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($actual -ne $expectedImage) { throw "Stale $pixels px icon for $link after $label" }
+        if ($pixels -le 32) {
+            $portableIcon = [InstallerTest.ShellIcon]::Read($portable.FullName, $pixels, '')
+            if ($portableIcon -ne $expectedImage) { throw "Wrong portable icon at $pixels px" }
+        }
+    }
+    Write-Output "PASS $label $stage shortcut matches installed artwork at 16, 32, 48, 64 and 96 px"
+}
+
+function Assert-Installed($dir, $expected, $hash, $hasDesktopIcon, $label) {
     Write-Output "Checking $expected in $dir, registration, shortcuts and notices"
     $exe = Join-Path $dir 'ArtboardCutter.exe'
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw "Wrong executable at $exe" }
@@ -171,14 +259,28 @@ function Assert-Installed($dir, $expected, $hash, $hasDesktopIcon) {
         $entry.GetValue('InstallLocation').TrimEnd('\') -ne $dir -or
         $entry.GetValue('UninstallString').Trim('"') -ne "$dir\unins000.exe") { throw 'Bad uninstall registration.' }
     if (@(Get-ChildItem -LiteralPath $dir -Filter 'unins*.exe').Count -ne 1) { throw 'Expected one uninstaller.' }
+    $icon = $exe
+    if ([version]$expected -ge [version]'1.5.0') {
+        $icon = $entry.GetValue('DisplayIcon')
+        if (!(Test-Path -LiteralPath $icon -PathType Leaf)) { throw "Missing installed icon at '$icon'." }
+        if ((Get-FileHash -LiteralPath $icon).Hash -ne $ExpectedIconSHA256) { throw 'Wrong installed artwork.' }
+        $tag = $ExpectedIconSHA256.Substring(0,12)
+        if ($icon -ne "$dir\ArtboardCutter-$tag.ico") { throw "Icon path does not match the artwork at '$icon'." }
+    }
     if ((Get-Item -LiteralPath $extension).GetValue('') -ne 'ArtboardCutter.Job' -or
         (Get-Item -LiteralPath "$jobClass\shell\open\command").GetValue('') -ne ('"' + $exe + '" "%1"') -or
-        (Get-Item -LiteralPath "$jobClass\DefaultIcon").GetValue('') -ne "$exe,0") { throw 'Wrong file association.' }
+        (Get-Item -LiteralPath "$jobClass\DefaultIcon").GetValue('') -ne "$icon,0") { throw 'Wrong file association.' }
     $shell = New-Object -ComObject WScript.Shell
-    $target = $shell.CreateShortcut($startMenu).TargetPath
-    if ($target -ne $exe) { throw "Start menu shortcut points to '$target', expected '$exe'." }
     if ((Test-Path -LiteralPath $desktop) -ne $hasDesktopIcon) { throw "Desktop shortcut expected = $hasDesktopIcon" }
-    if ($hasDesktopIcon -and $shell.CreateShortcut($desktop).TargetPath -ne $exe) { throw 'Wrong desktop shortcut target.' }
+    $links = @($startMenu)
+    if ($hasDesktopIcon) { $links += $desktop }
+    foreach ($link in $links) {
+        if (!(Test-Path -LiteralPath $link)) { throw "Missing shortcut at '$link'." }
+        $shortcut = $shell.CreateShortcut($link)
+        if ($shortcut.TargetPath -ne $exe) { throw "Wrong target for '$link'." }
+        if ($icon -ne $exe -and $shortcut.IconLocation -ne "$icon,0") { throw "Wrong icon for '$link'." }
+        if ($icon -ne $exe) { Assert-ShellArtwork $icon $link $label }
+    }
 
     $noticeDir = "$work\$expected"
     $notices = Get-ChildItem -LiteralPath $noticeDir -Recurse -File
@@ -218,22 +320,34 @@ Write-Output 'PASS portable self-test before installation, no shortcuts or regis
 
 Write-Output 'Clean installation at the default path with the default desktop shortcut'
 Invoke-CheckedProcess $setup.FullName $flags -Installer
-Assert-Installed $defaultDir $version $portableHash $true
+Assert-Installed $defaultDir $version $portableHash $true 'clean'
 Test-JobLaunch "$defaultDir\ArtboardCutter.exe" $markedJob $true
+Test-Removal $defaultDir
+
+Write-Output "Upgrade $previous with a cached desktop shortcut at the same location"
+Invoke-CheckedProcess $previousSetup $flags -Installer
+Assert-Installed $defaultDir $previous $previousHash $true 'previous'
+$oldImage = [InstallerTest.ShellIcon]::Read($desktop, 48, "$proofDir\previous-desktop-48.png")
+Invoke-CheckedProcess $setup.FullName $flags -Installer
+Assert-Installed $defaultDir $version $portableHash $true 'upgrade'
+if ($oldImage -eq [InstallerTest.ShellIcon]::Read($desktop, 48, '')) { throw 'Desktop still shows the old icon.' }
+Write-Output 'PASS Windows replaced the cached desktop artwork during upgrade'
+Test-JobLaunch "$defaultDir\ArtboardCutter.exe" $ledJob $true
 Test-Removal $defaultDir
 
 Write-Output "Install $previous at a custom path and decline the desktop shortcut"
 Invoke-CheckedProcess $previousSetup ($flags + ' /MERGETASKS="!desktopicon" /DIR="' + $customDir + '"') -Installer
-Assert-Installed $customDir $previous $previousHash $false
+Assert-Installed $customDir $previous $previousHash $false 'previous-custom'
 foreach ($phase in 'Upgrade','Reinstall') {
     Write-Output "$phase to $version without overriding the saved path or tasks"
     Invoke-CheckedProcess $setup.FullName $flags -Installer
-    Assert-Installed $customDir $version $portableHash $false
+    Assert-Installed $customDir $version $portableHash $false "custom-$phase"
     if ($phase -eq 'Upgrade') { Test-JobLaunch "$customDir\ArtboardCutter.exe" $job $true }
     if (Test-Path -LiteralPath $defaultDir) { throw 'Duplicate installation.' }
 }
 Test-Removal $customDir
 Invoke-CheckedProcess $portable.FullName '--self-test'
 Test-JobLaunch $portable.FullName $markedJob $false
+Test-JobLaunch $portable.FullName $manualJob $false
 Assert-NotInstalled
 Write-Output 'PASS portable self-test with the installed application removed'

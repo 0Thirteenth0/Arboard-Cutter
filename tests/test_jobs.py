@@ -5,7 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from artboard_cutter_gui_advanced import App
 from src.artboard_cutter_core.jobs import (
     is_job_file_path,
     load_job,
@@ -14,6 +13,7 @@ from src.artboard_cutter_core.jobs import (
 )
 from src.artboard_cutter_core.output_io import OutputConflictError
 from src.artboard_cutter_core.profiles import ArtworkProfile
+from tests.tk_reference import App
 
 
 class JobFileTests(unittest.TestCase):
@@ -41,8 +41,8 @@ class JobFileTests(unittest.TestCase):
             for destination in (source, pending):
                 with (
                     self.subTest(path=destination),
-                    patch("artboard_cutter_gui_advanced.filedialog.asksaveasfilename", return_value=str(destination)),
-                    patch("artboard_cutter_gui_advanced.messagebox.showerror"),
+                    patch("tests.tk_reference.filedialog.asksaveasfilename", return_value=str(destination)),
+                    patch("tests.tk_reference.messagebox.showerror"),
                 ):
                     App.on_save_job(app)
                     self.assertEqual(destination.read_bytes(), b"%PDF-original" if destination == source else b"pending artwork")

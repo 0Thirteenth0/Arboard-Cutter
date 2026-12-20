@@ -4,10 +4,11 @@ from pathlib import Path
 
 import pymupdf as fitz
 
-from artboard_cutter_gui_advanced import App, process_file
+from artboard_cutter_gui_advanced import process_file
 from src.artboard_cutter_core.profiles import ArtworkProfile
 from src.artboard_cutter_core.units import pt_to_mm
 from tests.helpers import make_grid_pdf
+from tests.tk_reference import App
 
 
 class GuiWrapperCompatibilityTests(unittest.TestCase):

@@ -1,10 +1,28 @@
-"""Theme-aware finish for the native ttk studio controls."""
+"""Theme renderer used only by the frozen Tk comparison window."""
 
 import os
+import sys
 from pathlib import Path
 from tkinter import font
 
 from PIL import Image, ImageDraw, ImageFont, ImageTk
+
+
+def work_areas(window):
+    """Return usable rectangles in desktop coordinates, primary first."""
+    if sys.platform == "win32":
+        try:
+            import win32api
+        except ImportError:
+            pass
+        else:
+            try:
+                monitors = [win32api.GetMonitorInfo(handle) for handle, _, _ in win32api.EnumDisplayMonitors()]
+                if monitors:
+                    return [m["Work"] for m in sorted(monitors, key=lambda m: m["Flags"], reverse=True)]
+            except win32api.error:
+                pass
+    return [(0, 0, window.winfo_screenwidth(), window.winfo_screenheight())]
 
 
 def _photo(root, key, image):

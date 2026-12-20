@@ -20,12 +20,15 @@ class ReleaseLicenseTests(unittest.TestCase):
             target = Path(directory) / 'licenses'
             manifest = collect_licenses(target)
             self.assertTrue((target / 'Python' / 'LICENSE.txt').is_file())
-            self.assertTrue((target / 'TkDND' / 'tkdnd.tcl').is_file())
+            self.assertTrue((target / 'Qt' / 'lgpl-3.0.txt').is_file())
+            self.assertNotIn('tkinterdnd2', manifest['distributions'])
+            self.assertIn('PySide6-Essentials', manifest['distributions'])
+            self.assertIn('shiboken6', manifest['distributions'])
             self.assertIn('PyMuPDF', manifest['distributions'])
             self.assertEqual(manifest['distributions']['PyMuPDF']['version'], '1.28.2')
             expected = {'manifest.json', *manifest['runtime_files']}
-            self.assertIn('TkDND/tkdnd.tcl', expected)
-            self.assertIn('TclTk/license.terms', expected)
+            self.assertIn('Qt/gpl-3.0.txt', expected)
+            self.assertIn('Qt/lgpl-3.0.txt', expected)
             for entry in manifest['distributions'].values():
                 self.assertTrue(entry['files'])
                 expected.update(entry['files'])
@@ -70,8 +73,8 @@ class ReleaseLicenseTests(unittest.TestCase):
         for name in ('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md'):
             self.assertIn(name, installer)
             self.assertIn(name, spec)
-        self.assertIn('build\\licenses', installer)
-        self.assertIn('build/licenses', spec)
+        self.assertIn('build\\qt\\licenses', installer)
+        self.assertIn('build/qt/licenses', spec)
 
     def test_executable_bundles_dynamically_imported_tiff_decoders(self):
         root = Path(__file__).resolve().parents[1]

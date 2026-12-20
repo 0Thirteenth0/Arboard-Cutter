@@ -4,6 +4,7 @@ import hashlib
 import re
 import zlib
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from math import isclose
 from pathlib import Path
 from typing import Literal
@@ -147,6 +148,28 @@ def _rendered_thumbnail_is_uniform(path: Path) -> bool:
         doc.close()
 
 
+def jpeg_artwork_color(image, excluded):
+    """Return the solid color, or None for varied artwork, outside marked JPEG blocks."""
+    edges = {0, image.height}
+    for _, top, _, bottom in excluded:
+        edges.update((top, bottom))
+    color = None
+    for top, bottom in pairwise(sorted(edges)):
+        ranges = sorted((l, r) for l, t, r, b in excluded if t <= top < b)
+        start = 0
+        for left, right in [*ranges, (image.width, image.width)]:
+            if left > start:
+                step = max(1, 1_000_000 // (left - start))
+                for y in range(top, bottom, step):
+                    band = image.crop((start, y, left, min(bottom, y + step)))
+                    if color is None:
+                        color = band.getpixel((0, 0))
+                    if band.getpixel((0, 0)) != color or image_varies(band):
+                        return None
+            start = max(start, right)
+    return color
+
+
 def verify_raster_output(
     path: Path,
     *,
@@ -160,9 +183,11 @@ def verify_raster_output(
     artwork_rows: tuple[int, int] | None = None,
     expected_sample_digest: bytes | None = None,
     expected_solid: tuple[int, ...] | None = None,
+    marked_blocks=(),
 ) -> VerificationResult:
     output_path = Path(path)
     uniform = None
+    warnings = ()
     with Image.open(output_path) as image:
         if output_path.suffix.lower() in {".jpeg", ".jpg"} and image.format != "JPEG":
             raise RuntimeError(f"Output verification failed for {output_path.name}: expected a JPEG file.")
@@ -186,13 +211,19 @@ def verify_raster_output(
                 image.load()
             except OSError as exc:
                 raise RuntimeError(f"Output verification failed for {output_path.name}: invalid JPEG data. {exc}") from exc
-            uniform = not image_varies(image, artwork_rows)
-            if expected_solid is not None:
-                # The JPEG color transform and quantization can change a
-                # constant RGB triplet by a few levels even at quality 95.
+            if marked_blocks:
+                color = jpeg_artwork_color(image, marked_blocks)
+                uniform = color is not None
+                if uniform and not image_varies(image):
+                    warnings = ("JPEG compression removed the marks. Increase opacity or use TIFF or PDF.",)
+            else:
+                uniform = not image_varies(image, artwork_rows)
                 color = image.getpixel((0, artwork_rows[0] if artwork_rows else 0))
-                if not uniform or any(abs(a - b) > 3 for a, b in zip(color, expected_solid, strict=True)):
-                    raise RuntimeError(f"Output verification failed for {output_path.name}: solid JPEG color changed.")
+            # The JPEG color transform can change a constant RGB triplet by a few levels.
+            if expected_solid is not None and (
+                not uniform or any(abs(a - b) > 3 for a, b in zip(color, expected_solid, strict=True))
+            ):
+                raise RuntimeError(f"Output verification failed for {output_path.name}: solid JPEG color changed.")
         else:
             image.verify()
 
@@ -227,7 +258,7 @@ def verify_raster_output(
         )
     if sample_hash is not None and sample_hash.digest() != expected_sample_digest:
         raise RuntimeError(f"Output verification failed for {output_path.name}: decoded TIFF samples changed.")
-    return VerificationResult(output_path, actual_size[0], actual_size[1], dpi_pair[0], actual_mode, uniform)
+    return VerificationResult(output_path, actual_size[0], actual_size[1], dpi_pair[0], actual_mode, uniform, warnings)
 
 
 def _verify_raster_pdf_profile(doc, page, path: Path, expected: bytes) -> None:
@@ -448,7 +479,7 @@ class JpegPdfSpec:
                 raise RuntimeError(f"{error} original JPEG ICC profile is missing or changed.")
 
 
-def vector_probe_color(page, clip, size_pt: tuple[float, float]) -> tuple[int, int, int] | None:
+def vector_probe_color(page, clip, size_pt: tuple[float, float], *, blanks=()) -> tuple[int, int, int] | None:
     """Return a solid panel's RGB color, or None for a varied probe.
 
     Align the exact clip to an integer grid with its own origin. Scaling the
@@ -459,6 +490,12 @@ def vector_probe_color(page, clip, size_pt: tuple[float, float]) -> tuple[int, i
     clip = inset_render_clip(fitz.Rect(clip) & page.rect, width, height)
     matrix = clip.torect(fitz.Rect(0, 0, width, height))
     pix = page.get_pixmap(matrix=matrix, clip=clip, colorspace=fitz.csRGB, alpha=False)
+    for blank in blanks:
+        # Match the unprinted, stepped strips when comparing a solid PDF
+        # with the original crop. The rectangles are in source coordinates.
+        region = (blank * matrix).irect & pix.irect
+        if not region.is_empty:
+            pix.set_rect(region, (255, 255, 255))
     return pix.pixel(0, 0) if pixmap_is_unicolor(pix) else None
 
 
@@ -556,7 +593,7 @@ def verify_pdf_output(
                 f"Output verification failed for {output_path.name}: unexpected PDF page dimensions."
             )
         sheet = (0.0, 0.0, *expected_size_pt)
-        # All output pages have equal top and bottom bleed. Read the PDF
+        # Read bottom-up PDF
         # coordinates to avoid cancellation in page.trimbox on long sheets.
         mupdf = fitz.mupdf
         raw_trim = mupdf.pdf_dict_gets(mupdf.pdf_page_from_fz_page(page.this).obj(), "TrimBox")

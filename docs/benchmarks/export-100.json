@@ -1,0 +1,242 @@
+{
+  "reference": "92397d343c31265800a18f22df665187a1e260c9",
+  "orders": [
+    [
+      "tk",
+      "qt"
+    ],
+    [
+      "qt",
+      "tk"
+    ],
+    [
+      "tk",
+      "qt"
+    ],
+    [
+      "qt",
+      "tk"
+    ],
+    [
+      "tk",
+      "qt"
+    ],
+    [
+      "qt",
+      "tk"
+    ]
+  ],
+  "tk": {
+    "jobs": 100,
+    "median_export_seconds": 3.3395,
+    "runs": [
+      {
+        "jobs": 100,
+        "export_seconds": 3.316,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.374,
+        "after_approval_seconds": 2.942,
+        "event_loop": {
+          "intervals": 911,
+          "p95_ms": 6.41,
+          "max_ms": 400.0,
+          "over_50_ms": 1
+        }
+      },
+      {
+        "jobs": 100,
+        "export_seconds": 3.539,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.382,
+        "after_approval_seconds": 3.157,
+        "event_loop": {
+          "intervals": 946,
+          "p95_ms": 6.41,
+          "max_ms": 406.55,
+          "over_50_ms": 2
+        }
+      },
+      {
+        "jobs": 100,
+        "export_seconds": 3.304,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.365,
+        "after_approval_seconds": 2.94,
+        "event_loop": {
+          "intervals": 913,
+          "p95_ms": 6.44,
+          "max_ms": 388.94,
+          "over_50_ms": 1
+        }
+      },
+      {
+        "jobs": 100,
+        "export_seconds": 3.363,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.395,
+        "after_approval_seconds": 2.968,
+        "event_loop": {
+          "intervals": 913,
+          "p95_ms": 6.51,
+          "max_ms": 421.1,
+          "over_50_ms": 1
+        }
+      },
+      {
+        "jobs": 100,
+        "export_seconds": 3.307,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.386,
+        "after_approval_seconds": 2.921,
+        "event_loop": {
+          "intervals": 904,
+          "p95_ms": 6.38,
+          "max_ms": 410.87,
+          "over_50_ms": 1
+        }
+      },
+      {
+        "jobs": 100,
+        "export_seconds": 3.61,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.438,
+        "after_approval_seconds": 3.173,
+        "event_loop": {
+          "intervals": 949,
+          "p95_ms": 6.63,
+          "max_ms": 495.72,
+          "over_50_ms": 1
+        }
+      }
+    ]
+  },
+  "qt": {
+    "jobs": 100,
+    "median_export_seconds": 3.093,
+    "runs": [
+      {
+        "jobs": 100,
+        "export_seconds": 3.057,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.366,
+        "after_approval_seconds": 2.691,
+        "event_loop": {
+          "intervals": 1111,
+          "p95_ms": 3.97,
+          "max_ms": 12.33,
+          "over_50_ms": 0
+        }
+      },
+      {
+        "jobs": 100,
+        "export_seconds": 3.14,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.363,
+        "after_approval_seconds": 2.777,
+        "event_loop": {
+          "intervals": 1138,
+          "p95_ms": 4.08,
+          "max_ms": 12.2,
+          "over_50_ms": 0
+        }
+      },
+      {
+        "jobs": 100,
+        "export_seconds": 3.05,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.362,
+        "after_approval_seconds": 2.688,
+        "event_loop": {
+          "intervals": 1111,
+          "p95_ms": 4.0,
+          "max_ms": 8.83,
+          "over_50_ms": 0
+        }
+      },
+      {
+        "jobs": 100,
+        "export_seconds": 3.095,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.378,
+        "after_approval_seconds": 2.717,
+        "event_loop": {
+          "intervals": 1120,
+          "p95_ms": 4.03,
+          "max_ms": 10.05,
+          "over_50_ms": 0
+        }
+      },
+      {
+        "jobs": 100,
+        "export_seconds": 3.091,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.37,
+        "after_approval_seconds": 2.72,
+        "event_loop": {
+          "intervals": 1130,
+          "p95_ms": 3.95,
+          "max_ms": 7.05,
+          "over_50_ms": 0
+        }
+      },
+      {
+        "jobs": 100,
+        "export_seconds": 3.203,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 0.366,
+        "after_approval_seconds": 2.837,
+        "event_loop": {
+          "intervals": 1150,
+          "p95_ms": 4.14,
+          "max_ms": 14.83,
+          "over_50_ms": 0
+        }
+      }
+    ]
+  },
+  "matching": {
+    "panels": 300,
+    "identical_files": 210,
+    "pdf_id_only": 90,
+    "mupdf": 180,
+    "poppler": 180,
+    "jpg": 60,
+    "tif": 60
+  }
+}

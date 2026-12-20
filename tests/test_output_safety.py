@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from artboard_cutter_gui_advanced import App, PreflightCancelled
 from src.artboard_cutter_core import output_io
 from src.artboard_cutter_core.errors import ExportCancelled, ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file
@@ -14,6 +13,7 @@ from src.artboard_cutter_core.output_io import OutputConflictError, StagedOutput
 from src.artboard_cutter_core.profiles import ArtworkProfile
 from src.artboard_cutter_core.workflow import PendingExportJob
 from tests.helpers import make_grid_pdf
+from tests.tk_reference import App, PreflightCancelled
 
 
 class OutputSafetyTests(unittest.TestCase):
@@ -25,7 +25,7 @@ class OutputSafetyTests(unittest.TestCase):
             outdir_var=Mock(), log_print=Mock(), _profiles={}, _pending_import_paths=set()
         )
         self.app.outdir_var.get.return_value = str(self.root)
-        confirm = patch("artboard_cutter_gui_advanced.messagebox.askyesno", return_value=True)
+        confirm = patch("tests.tk_reference.messagebox.askyesno", return_value=True)
         self.confirm = confirm.start()
         self.addCleanup(confirm.stop)
 
@@ -83,7 +83,7 @@ class OutputSafetyTests(unittest.TestCase):
             App._preflight_output_plan(self.app, self.root, [job])
         self.app._pending_import_paths.clear()
         self.app._active_output_plans = App._preflight_output_plan(self.app, self.root, [job])
-        with patch("artboard_cutter_gui_advanced.messagebox.showwarning") as warning:
+        with patch("tests.tk_reference.messagebox.showwarning") as warning:
             self.assertIsNone(App._add_file_item(self.app, str(pending)))
             warning.assert_called_once()
         self.assertEqual(pending.read_bytes(), b"artwork being imported")

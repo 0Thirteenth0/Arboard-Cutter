@@ -16,9 +16,9 @@ echo [2/5] Installing pinned build dependencies...
 if errorlevel 1 exit /b 1
 
 echo [3/5] Generating application icon and version metadata...
-.venv\Scripts\python.exe -c "import tkinter as tk; root = tk.Tk(); root.withdraw(); root.update_idletasks(); root.destroy()"
+.venv\Scripts\python.exe -c "from PySide6.QtWidgets import QApplication; app = QApplication([]); assert app.primaryScreen()"
 if errorlevel 1 (
-  echo ERROR: Tkinter cannot initialize in the build environment.
+  echo ERROR: Qt cannot initialize in the build environment.
   exit /b 1
 )
 .venv\Scripts\python.exe tools\generate_icon.py

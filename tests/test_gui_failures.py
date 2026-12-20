@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import DEFAULT, patch
 
-import artboard_cutter_gui_advanced as gui
+import tests.tk_reference as gui
 from tests.test_queue_safety import QueueWindowTestCase
 
 

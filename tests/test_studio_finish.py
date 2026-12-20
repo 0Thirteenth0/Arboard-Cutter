@@ -45,7 +45,7 @@ class StudioFinishTests(QueueWindowTestCase):
         save_settings(AppSettings(window_geometry=geometry), path)
         self.assertEqual(load_settings(path).window_geometry, geometry)
 
-    @patch("artboard_cutter_gui_advanced.client_animation_enabled", return_value=False)
+    @patch("tests.tk_reference.client_animation_enabled", return_value=False)
     def test_precision_wheel_scrolls_over_controls_without_editing_print_settings(self, _motion):
         app = self.compact()
         canvas = app._side_scroll_canvas
@@ -59,7 +59,7 @@ class StudioFinishTests(QueueWindowTestCase):
                 self.assertEqual(old, (app.panel_count_var.get(), app.format_var.get(), app.icc_mode_var.get()))
                 self.assertIsNone(app._side_scroll_after)
 
-    @patch("artboard_cutter_gui_advanced.client_animation_enabled", return_value=True)
+    @patch("tests.tk_reference.client_animation_enabled", return_value=True)
     def test_keyboard_and_scrollbar_take_over_from_motion(self, _motion):
         app = self.compact()
         canvas = app._side_scroll_canvas

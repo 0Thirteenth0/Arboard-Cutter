@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.5.0]
+
+### Changed
+
+- Give the desktop and Start menu shortcuts a dedicated Fold icon. Setup updates the icon when the artwork changes and keeps the chosen installation folder and shortcut preference.
+- Move the Windows desktop to PySide6. The preview, collapsible queue, activity log, inspector and export bar share one workspace. The command-line workflow remains unchanged.
+- Keep the displayed dimensions compact while retaining the original precision in saved jobs, the clipboard and exports. Add a proportional total-width field, per-row layout undo and redo, and an optional list editor.
+- Read artwork, jobs and recovery files in the background. Keep one current preview, batch drawing of guides and marks, and record progress during long exports.
+- Run large previews and print jobs in one separate renderer so native PDF drawing and verification can finish while the window remains responsive.
+- Keep version 1 and 2 jobs, queue selection, recovery destinations, presets, themes, manual renaming and Illustrator name lookup. Restore the same window frame position and size after restarting.
+
+### Added
+
+- Add LED screen and Manual modes alongside Vertical. Create four pieces around an opening, split panels into rows and resize crops from nine reference points. Drag and snap pieces without scaling the original artwork.
+- Apply overlap to shared edge segments and bleed to exposed edges, including around openings. Keep overlap marks in the full artwork's outside bleed, clear of openings and interior gaps. Save two-dimensional layouts in version 3 jobs.
+- Add millimetre rulers and linked print-piece thumbnails with sheet dimensions. Separate Layout and Output settings, keep the format picker beside Export and use a dark canvas with both light and dark controls.
+- Include an editable three-panel Harbor sample, tools for comparing the two desktop workflows, and regression tests for Qt interaction, export safety and output fidelity.
+
+### Fixed
+
+- Keep completed and unchecked jobs out of Retry after offline artwork reconnects. Preserve adjacent panel widths when deleting text and support Undo immediately after entering a crop measurement.
+- Check the printable portion of stepped panels during PDF verification. Preserve clean raster seams at zero overlap and warn when the selected DPI cannot represent a join.
+- Keep raster marks inside the physical bleed, including JPEG compression blocks. Avoid rejecting solid artwork when compression removes very faint marks.
+
 ## [1.4.0]
 
 ### Added

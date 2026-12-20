@@ -1,8 +1,8 @@
 # Artboard Cutter user guide
 
-[Downloads and sample mural](../README.md) · [Release notes](releases/v1.4.0.md) · [Troubleshooting](#troubleshooting-and-limitations)
+[Downloads and sample mural](../README.md) · [Release notes](releases/v1.5.0.md) · [Troubleshooting](#troubleshooting-and-limitations)
 
-This guide covers the Windows x64 edition of Artboard Cutter 1.4.0. All layout measurements are in millimetres.
+Artboard Cutter 1.5.0 runs on Windows x64. See the [workspace guide](qt-migration.md) for illustrated instructions for Vertical, LED screen and Manual layouts. All layout measurements are in millimetres.
 
 | Task | Reference |
 | --- | --- |
@@ -18,47 +18,47 @@ Choose the [installer or portable download](../README.md#download-for-windows) f
 
 ### Windows installer
 
-Save any open job and close Artboard Cutter. Run `ArtboardCutter-1.4.0-Setup.exe` to install the app or upgrade an existing copy. Windows asks for administrator permission. Setup installs the program, license notices, a Start menu shortcut, an optional desktop shortcut and the `.artboard-job` file association.
+Save any open job and close Artboard Cutter. Run `ArtboardCutter-1.5.0-Setup.exe` to install the app or upgrade an existing copy. Windows asks for administrator permission. Setup installs the program, license notices, a Start menu shortcut, an optional desktop shortcut and the `.artboard-job` file association.
 
-If you also work with version 1.3.0, keep a copy of your original job. See [job compatibility](#save-job--load-job) before sharing a job with overlap marks or an unapplied panel count.
+Setup remembers the installation folder and desktop shortcut preference. Before sharing a new layout with someone using an earlier release, check [job compatibility](#save-job--load-job).
 
 ### Standalone executable
 
-Extract `ArtboardCutter-1.4.0-Licenses.zip` beside `ArtboardCutter.exe` and run the executable directly. The package includes Python, Tcl/Tk and the runtime dependencies. The portable app uses the same per-user settings folder as the installed app. It leaves Windows file associations unchanged. Use **Load job** to open a job with a specific portable version.
+Extract `ArtboardCutter-1.5.0-Licenses.zip` beside `ArtboardCutter.exe` and run the executable directly. The package includes Python, Qt and the runtime dependencies. The portable app uses the same per-user settings folder as the installed app. It leaves Windows file associations unchanged. Use **Load job** to open a job with a specific portable version.
 
 ### Verify your download
 
-Both executables are **unsigned**. Windows may display an unknown-publisher or SmartScreen warning. Follow your organization's security policy. To check that your download matches the [published release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/tag/v1.4.0), open PowerShell in the download folder and run the command for the file you chose.
+Both executables are **unsigned**. Windows may display an unknown-publisher or SmartScreen warning. Follow your organization's security policy. To check that your download matches the [published release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/tag/v1.5.0), open PowerShell in the download folder and run the command for the file you chose.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\ArtboardCutter-1.4.0-Setup.exe
+Get-FileHash -Algorithm SHA256 .\ArtboardCutter-1.5.0-Setup.exe
 Get-FileHash -Algorithm SHA256 .\ArtboardCutter.exe
 ```
 
-Compare the result with the matching filename in [SHA256SUMS.txt](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.4.0/SHA256SUMS.txt). If the values differ, discard that download and get a fresh copy from the same release.
+Compare the result with the matching filename in [SHA256SUMS.txt](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.5.0/SHA256SUMS.txt). If the values differ, discard that download and get a fresh copy from the same release.
 
 ## Quick start
 
 1. Click **Add files** or drop artwork onto the preview or the queue.
 2. Click an artwork row to edit it. Multi-page documents have a separate row for each page/artboard.
-3. Enter **Widths (mm)** and **Height (mm)**. For three equal panels across 3000 mm, enter `1000 1000 1000`.
+3. In **Layout**, choose **Vertical**. Set the total width and height. Use **Panels** and **Set** to divide the width evenly, or choose **Edit list** for individual widths.
 4. Set **Bleed**, **Overlap**, and **Shared** or **Left** overlap mode. For printed alignment guides, enable [Overlap marks](#overlap-marks) and choose the opacity.
-5. Choose **Raster** for DPI-rendered PDF/JPG/TIFF output, or **Lossless PDF** to keep source pixels or PDF content without rerendering.
+5. Choose **Raster PDF**, **JPG** or **TIFF** for DPI-rendered output. **Lossless PDF** keeps supported source pixels or PDF content without rerendering.
 6. In Raster mode, set DPI, RGB/CMYK, and optional ICC handling.
 7. Choose the **Output folder** and tick the rows to export. Highlighting a row alone leaves its checkbox unchanged.
-8. Click **Start export**, review the preflight and replacement prompts, then confirm.
+8. Click **Export**, review the preflight and replacement prompts, then confirm.
 
 A queue item named `Lobby_Wall` produces files such as `Lobby_Wall_1.tif`, `Lobby_Wall_2.tif`, and `Lobby_Wall_3.tif`.
 
 ## Queue and live preview
 
-The studio puts the artwork on the left and panel, export and preset controls on the right. **Queue** and **Activity log** share the area below the preview. Use **Hide** to give the canvas more room and **Show** to restore the last view. The output folder, status and export button stay at the bottom while you scroll the settings. During export the start button becomes **Cancel export**.
+The artwork is on the left and **Layout** and **Output** settings are on the right. Below the preview, switch between **Print pieces**, **File queue** and **Activity log**. Click the active tab again to collapse the strip. The output folder, format and export button stay at the bottom while you scroll the settings.
 
-Use **Ctrl+O** to add files, **Ctrl+S** to save a job, **Ctrl+0** to fit the preview and **Ctrl+Enter** to open export preflight. In the queue, **Space** toggles the focused row or group. Narrow windows move extra commands into **More** and hide size columns to keep selection, status and actions accessible. **Current Size** shows the full finished content size. The inspector shows the individual panel widths.
+Use **Ctrl+O** to add files, **Ctrl+S** to save a job, **Ctrl+0** to fit the preview and **Ctrl+Enter** to open export preflight. **Ctrl+I** hides or shows the inspector. In the queue, **Space** toggles the focused row or group. The **More** menu contains batch actions.
 
 When you drag a window edge, the studio groups small size changes and fits the controls to the final size. Large changes such as maximizing take effect immediately. On reopening, the app checks that its saved position fits an available desktop. This includes monitors to the left of or above the primary display.
 
-Scrolling over a setting moves the inspector without changing the field value. Wheel notches ease briefly when Windows animation effects are enabled. Precision scrolling, High Contrast and reduced motion use direct scrolling. Keyboard focus brings an off-screen control into view.
+Use the inspector scroll bar to reach settings on smaller screens.
 
 ### Queue actions
 
@@ -73,13 +73,13 @@ Import, preview rendering, and export use background workers. Preview images are
 
 ### Preview controls
 
-![Full layout with three panels, the print queue and overlap mark controls](screenshots/studio-1.4.png)
+![Full layout with three panels, the print queue and overlap mark controls](screenshots/studio-qt.png)
 
 - **Fit** shows the complete artwork.
 - **+ / -** changes zoom around the center. The mouse wheel zooms around the pointer. Middle-mouse drag pans. A fast preview redraws at full preview quality when movement stops.
-- Drag an internal seam or its triangular handle to change the neighboring widths while keeping their combined width unchanged. Wide panels show their finished widths above the artwork. On dense layouts, zoom in and hover over a join to highlight the exact seam before dragging.
-- **+ Panel** adds one panel and redistributes the full current content width evenly.
-- **Panels / Set** evenly divides the full current content width into the requested count. In the count field, Enter applies Set. Each row remembers an unapplied count when you switch rows, import another file or reopen a saved job. Start export, Ctrl+Enter and Retry / Resume check all affected rows and return you to any count that still needs attention. To keep unequal widths, restore the count to match them.
+- Drag an internal seam to adjust the two neighboring widths while keeping their total unchanged.
+- In Vertical, use **+** and **−** beside the count to change the number of equal panels.
+- **Panels / Set** evenly divides the full current content width into the requested count. In the count field, Enter applies Set. Each row remembers an unapplied count when you switch rows, import another file or reopen a saved job. Export, Ctrl+Enter and Retry / Resume check all affected rows and return you to any count that still needs attention. To keep unequal widths, restore the count to match them.
 
 Changing the panel count replaces any unequal widths. The preview shows both scale percentages when they differ at the displayed precision. The app asks for confirmation before any such stretch, including differences below 1%. At very small scales it also warns when the relative difference exceeds 1% even if the percentages round to the same text.
 
@@ -87,9 +87,9 @@ Changing the panel count replaces any unequal widths. The preview shows both sca
 
 All production dimensions use **millimetres**.
 
-Enter one finished width per panel in **Widths (mm)**, separated by spaces or commas. Their sum is the full content width. **Height (mm)** sets the finished height for every panel. **Reset size** restores the original source width and height, returning to a single full-width panel.
+In **Vertical**, enter a finished width for each panel or paste a list separated by spaces or commas into **Edit list**. **Total width** scales existing widths proportionally. **Height** sets the finished height. The reset arrow restores the original dimensions.
 
-For example, `600 400` totals 1000 mm. Setting **Panels** to `4` produces `250 250 250 250`. **+ Panel** also redistributes the full width.
+For example, `600 400` totals 1000 mm. Setting **Panels** to `4` produces `250 250 250 250`. The **+** and **−** buttons also redistribute the full width.
 
 The Widths field and Activity log show calculated widths to three decimal places and drop trailing zeros. Import, Reset size, preview, saved jobs and export keep the full precision. For example, splitting 1000 mm into thirds shows `333.333 333.333 333.333` and keeps the total at 1000 mm. Copying whole widths retains their exact values. Pasting replaces the selected measurements even when the rounded labels look the same. Use Ctrl+Z or Ctrl+Y to undo or redo text edits in the active width field.
 
@@ -114,7 +114,7 @@ With widths `1000 1000 1000`, height `2000`, bleed `10`, and Shared overlap `40`
 
 ![Shared overlap at the second seam in the Harbor sample](screenshots/overlap-1.4.png)
 
-Turn on **Panel layout → Overlap marks** to show where the neighboring panel's cut edge should land. The top line starts at the top edge and runs down halfway through the bleed. The bottom line starts at the bottom edge and runs up the same distance. For example, 10 mm of bleed gives two 5 mm lines. The switch is off on first use.
+Enable **Layout → Overlap marks** to show where a neighboring panel's cut edge should land. A mark runs inward from the edge through half of the outside bleed. For example, 10 mm of bleed gives a 5 mm mark. Marks never go in the bleed facing an LED opening or an internal gap. See the [rules for horizontal and partial joins](qt-migration.md#led-screens-and-manual-panels).
 
 - **Shared** marks both sides of each join. With 40 mm overlap, look 40 mm in from the right edge of panel 1 and 40 mm in from the left edge of panel 2.
 - **Left** marks only the receiving panel on the left. With 40 mm overlap, place the left edge of panel 2 on the marks 40 mm in from the right edge of panel 1.
@@ -206,7 +206,7 @@ Saving accepts only `.artboard-job` and legacy `.artboard-job.json` filenames. T
 
 Job files preserve source paths, page selection, output names, dimensions, panel widths, selection state, and export settings. They do **not** embed source artwork or save the application-level output folder. Keep source files available and check the destination before exporting a loaded job.
 
-Artboard Cutter 1.4.0 opens jobs from 1.3.0. Jobs with overlap marks enabled or an unapplied panel count on any row use file format version 2. Artboard Cutter 1.3.0 will decline to open these jobs. To save a compatible version 1 copy, turn off overlap marks on every row, even if the opacity is 0%. For each pending count, use **Set** to redistribute widths or restore the current number of widths to keep them unchanged. Save under a different name.
+Artboard Cutter 1.5.0 opens older jobs. LED screen and Manual layouts use format 3 and require 1.5.0. Keep an older copy before saving these layouts. Vertical jobs with overlap marks or an unapplied panel count use format 2 and open in 1.4.0. For a 1.3.0-compatible format 1 copy, use Vertical on every row, disable marks and clear pending counts. Save under another name.
 
 - After installer registration, double-click an `.artboard-job` file to launch the app and load it.
 - With the standalone executable, use **Open with** or pass a job path on the command line.
@@ -256,7 +256,7 @@ This reference proof from the 1.3.0 release uses a 16-bit premultiplied TIFF. Th
 
 | Symptom | Check |
 | --- | --- |
-| JPG/TIFF export makes PDF | Select **Raster** first. Lossless PDF always exports PDF. |
+| JPG/TIFF export makes PDF | Choose JPG or TIFF in the format menu beside Export. |
 | Hidden Illustrator layer reappears | Use v1.2.1 or newer, save the AI file, and confirm the source's saved PDF-compatible layer state. |
 | Double-clicking a job does not load it | Use the current executable or install the current setup package. Legacy JSON jobs need Load Job or explicit Open With. |
 | A preset appears to do nothing | Click **Apply** and inspect export settings. Dimensions and output folder intentionally stay unchanged. |
@@ -273,7 +273,7 @@ Production acceptance still requires checks in the intended printer/RIP, particu
 
 ### Run from source
 
-Use 64-bit Python 3.12 or later with a working Tk runtime. CI is configured for Python 3.13. Dependencies are pinned in `requirements.txt` and `requirements-dev.txt`.
+The development desktop uses PySide6. CI uses 64-bit Python 3.13. Install `requirements.txt` for the app or `requirements-dev.txt` for the full test and build tools. Only the v1.4.0 comparison window requires Python's optional Tcl/Tk components.
 
 Open PowerShell in the repository root.
 
@@ -287,7 +287,7 @@ python -m venv .venv
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
-.\.venv\Scripts\python.exe -m compileall -q artboard_cutter_gui_advanced.py src tests tools packaging_hooks
+.\.venv\Scripts\python.exe -m compileall -q artboard_cutter.py artboard_cutter_gui_advanced.py src tests tools
 .\.venv\Scripts\python.exe -m pip check
 ```
 
@@ -299,7 +299,7 @@ The suite covers geometry, rendered panel alignment, ICC sample values and profi
 .\build_exe.bat
 ```
 
-The build validates Tk initialization, generates icon/version resources, and packages the app with PyInstaller. Custom hooks in `packaging_hooks/` collect Tcl/Tk for Windows. Test the packaged application after building.
+The build checks Qt initialization, generates icons, version resources and license notices, then packages the app with PyInstaller. Test the portable executable after building.
 
 ```powershell
 $process = Start-Process .\dist\ArtboardCutter.exe -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
@@ -310,7 +310,7 @@ if (-not $process.WaitForExit(60000)) {
 if ($process.ExitCode -ne 0) { throw 'Packaged self-test failed.' }
 ```
 
-The self-test initializes Tk/TkDND and exercises TIFF output, lossless 8-bit and 16-bit TIFF samples, straight and premultiplied 16-bit alpha, lossless row prediction, embedded ICC profile fidelity, ICC conversion, session recovery, and a rotated PDF with a hidden layer and a printable annotation. It also exercises 19 compressed TIFF fixtures, PNG transparency, fine horizontal rules, scaled vector placement and a rotated CMYK JPEG with a multi-segment profile. The Windows CI workflow tests the portable app and the installer on an ephemeral runner. Publishing is a separate step.
+The self-test opens the Qt workspace in temporary settings, exports the three-panel Harbor sample through the normal worker pipeline and checks the resulting page sizes. It also checks session recovery, 19 compressed TIFF fixtures, 8-bit and 16-bit image samples, straight and premultiplied transparency, row prediction, ICC preservation and conversion, PNG transparency, rotated layers and annotations, fine rules, scaled vectors and a rotated CMYK JPEG with a multi-segment profile. The Windows CI workflow tests the portable app and the installer on an ephemeral runner. Publishing is a separate step.
 
 ### Build the installer
 
@@ -320,7 +320,7 @@ Install Inno Setup 6. The release script looks for `ISCC.exe` on `PATH` and in t
 .\tools\build_release.ps1 -CertificateThumbprint ''
 ```
 
-This rebuilds the standalone executable and compiles `installer/ArtboardCutter.iss` into `release/ArtboardCutter-1.4.0-Setup.exe`. The empty certificate argument explicitly keeps the build unsigned. If the compiler is unavailable, the release build fails. For a portable-only build, use `build_exe.bat`.
+This rebuilds the standalone executable and compiles `installer/ArtboardCutter.iss` into `release/ArtboardCutter-<version>-Setup.exe`. The empty certificate argument keeps the build unsigned. For a portable-only build, use `build_exe.bat`.
 
 To package a separately verified executable, pass `"/DAppExePath=$absoluteExePath"` and `"/O$separateOutputDirectory"` to ISCC before the installer script. Check the input hash against the tested binary before and after compilation.
 
@@ -333,13 +333,13 @@ Build outputs (`build/`, `dist/`, `release/`), source artwork, runtime logs, and
 ### Project layout
 
 ```text
-artboard_cutter_gui_advanced.py   Desktop entry point and UI
+artboard_cutter_gui_advanced.py   Desktop entry point
+src/artboard_cutter_ui/           PySide6 workspace and background tasks
 src/artboard_cutter_core/         Export engine, geometry, profiles, settings, jobs
 tests/                            Unit, export, and Windows GUI regressions
 docs/                             Testing guide and output screenshots
 assets/                           Application icon and UI icons
 installer/                        Inno Setup definition and generated version
-packaging_hooks/                  Tcl/Tk PyInstaller collection/runtime hooks
 tools/                            Build and metadata utilities
 .github/workflows/                Windows test/build automation
 ```

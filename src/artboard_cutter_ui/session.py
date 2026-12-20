@@ -1,0 +1,363 @@
+"""Durable v1/v2 jobs, per-window recovery and merge-on-save preferences."""
+from __future__ import annotations
+
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QFileDialog, QInputDialog
+
+from src.artboard_cutter_core.color_management import ICC_MODES, RENDERING_INTENTS
+from src.artboard_cutter_core.jobs import (
+    JOB_FILE_EXTENSION,
+    default_recovery_job_path,
+    is_job_file_path,
+    load_job,
+    load_recovery_job,
+    save_job,
+)
+from src.artboard_cutter_core.modes import normalize_export_mode
+from src.artboard_cutter_core.recovery import (
+    RecoveryWriter,
+    SnapshotLock,
+    is_snapshot_path,
+    new_snapshot_path,
+    snapshot_candidates,
+)
+from src.artboard_cutter_core.settings import (
+    EXPORT_PRESET_FIELDS,
+    AppSettings,
+    load_settings,
+    save_settings,
+)
+
+JOB_FILTER = "Artboard Cutter jobs (*.artboard-job *.artboard-job.json);;Legacy jobs (*.artboard-job.json)"
+
+
+def defaults(source):
+    """Use exactly the reusable fields, never artwork sizes, names or destinations."""
+    values = {key: getattr(source, key) for key in EXPORT_PRESET_FIELDS}
+    values["export_mode"] = normalize_export_mode(values["export_mode"])
+    values["overlap_mode"] = "Left" if values["overlap_mode"].lower().startswith("left") else "Shared"
+    values["export_format"] = {"JPEG": "JPG", "TIF": "TIFF"}.get(
+        values["export_format"].upper(), values["export_format"].upper())
+    for key, options in (("icc_mode", ICC_MODES), ("rendering_intent", RENDERING_INTENTS),
+                         ("export_format", ("PDF", "JPG", "TIFF")), ("color_mode", ("RGB", "CMYK"))):
+        if values[key] not in options:
+            values[key] = options[0]
+    return values
+
+
+def read_job(path, *, recovery=False):
+    profiles, folder = load_recovery_job(path) if recovery else (load_job(path), "")
+    legacy = recovery and any(p.output_status == "Processing" for p in profiles)
+    present = {name: Path(name).is_file() for name in {p.file_path for p in profiles}}
+    for p in profiles:
+        if recovery and (p.output_status in {"Pending", "Processing"} or
+                         (legacy and p.selected and p.output_status == "Ready")):
+            p.output_status, p.validation_state = "Interrupted", "pending"
+        # An offline source says nothing about whether the job needs printing.
+        if not present[p.file_path]:
+            p.validation_state = "missing"
+        elif p.validation_state == "missing":
+            p.validation_state = "pending"
+    return profiles, folder
+
+
+class Session:
+    def __init__(self, on_error):
+        self.settings = load_settings()
+        self.legacy = default_recovery_job_path()
+        self.path = new_snapshot_path(self.legacy)
+        self.lock = None
+        self.writer = RecoveryWriter(on_error)
+
+    def claim(self, path):
+        lock = SnapshotLock(path)
+        try:
+            profiles, folder = read_job(path, recovery=True)
+        except Exception:
+            lock.close()
+            raise
+        return lock, profiles, folder
+
+    def snapshot(self, profiles, pending_sources, folder, pending_keys=()):
+        """Freeze all mutable fields on the UI thread before any filesystem work."""
+        if not profiles:
+            if self.lock:
+                return partial(self.path.unlink, missing_ok=True)
+            return None
+        if self.lock is None:
+            self.lock = SnapshotLock(self.path)
+        rows = [replace(p, output_status="Pending") if k in pending_keys else replace(p)
+                for k, p in profiles.items()]
+        return partial(save_job, self.path, rows, pending_sources=tuple(pending_sources),
+                       recovery_output_dir=str(folder or ""))
+
+    def checkpoint(self, write):
+        self.writer.flush()
+        if write:
+            write()
+
+    def release(self, *, keep):
+        self.writer.flush()
+        if self.lock is not None:
+            try:
+                if not keep:
+                    self.path.unlink(missing_ok=True)
+            finally:
+                self.lock.close()
+                self.lock = None
+
+
+class JobActions:
+    """User-facing actions for saving jobs, presets and interrupted work."""
+
+    def setup_session(self):
+        self.session = Session(lambda text: self.workers.publish("log", text))
+        self.recover_timer = QTimer(self, singleShot=True, interval=500)
+        self.recover_timer.timeout.connect(self.save_recovery)
+        self.save_after_imports = False
+        self.job_busy = False
+
+    def schedule_recovery(self):
+        if self._closing or self._checkpointing:
+            return
+        # Debounce typing. During a sustained import or print, record progress
+        # periodically rather than moving the deadline on every completed row.
+        if self.recover_timer.isActive() and (self._exporting or self.pending):
+            return
+        self.recover_timer.start()
+
+    def snapshot(self, pending_keys=()):
+        self.recover_timer.stop()
+        return self.session.snapshot(self.profiles, self.pending, self.directory, pending_keys)
+
+    def save_recovery(self):
+        try:
+            write = self.snapshot()
+            if write:
+                self.session.writer.submit(write)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.log(f"[WARN] Could not save session recovery: {exc}")
+
+    def startup(self, job=None, files=()):
+        """Read interrupted queues off the GUI thread, including network file checks."""
+        if self._closing or self.profiles or self.pending or self.busy:
+            return
+        files = tuple(files)
+        requested = job or (Path(files[0]) if files else None)
+        self.job_busy = True
+        self._enable()
+        self._status("Checking for interrupted work…")
+
+        def candidates():
+            yield from snapshot_candidates(self.session.legacy)
+
+        remaining = candidates()
+
+        def find():
+            for path in remaining:
+                try:
+                    return self.session.claim(path)
+                except (BlockingIOError, PermissionError):
+                    continue
+                except (ValueError, OSError) as exc:
+                    self.workers.publish("log", f"[WARN] Could not restore {path.name}: {exc}")
+            return None
+
+        def finish():
+            self.job_busy = False
+            self._enable()
+            if self._closing:
+                return
+            if job:
+                self.load_job_path(job)
+            elif files:
+                self.add_files(files)
+            else:
+                self._restore_status()
+
+        def found(result, error):
+            if error:
+                self.log(f"[WARN] Cannot check for interrupted work: {error}")
+            if not result:
+                finish()
+                return
+            lock, profiles, folder = result
+            if self._closing:
+                lock.close()
+                finish()
+                return
+            message = (f"Restore {len(profiles)} item(s) starting with {profiles[0].source_file_name}?\n\n"
+                       + (f"Output folder: {folder}" if folder else "Choose a folder before resuming."))
+            message += (f"\n\nChoose No to open {requested.name} and keep recovery for later." if requested else
+                        "\n\nChoose No to discard this interrupted queue.")
+            try:
+                if self.confirm("Recover previous session?", message):
+                    self.session.lock, self.session.path = lock, lock.path
+                elif not requested:
+                    lock.path.unlink(missing_ok=True)
+            except OSError as exc:
+                self.log(f"[WARN] Could not discard recovery: {exc}")
+            finally:
+                if self.session.lock is not lock:
+                    lock.close()
+            if self.session.lock is not lock:
+                if requested:
+                    finish()
+                else:
+                    self.workers.start(find, found)
+                return
+            self.job_busy = False
+            self.set_directory(Path(folder) if folder else None)
+            self.replace_queue(profiles)
+            self._status("Recovered queue. Use Retry / Resume for interrupted jobs.", temporary=True)
+
+        self.workers.start(find, found)
+
+    def save_job_dialog(self):
+        if self.busy:
+            return
+        if self.pending:
+            self.save_after_imports = True
+            self._status("Waiting for imports before saving…")
+            return
+        if not self.profiles:
+            self.warn("Empty queue", "Add artwork before saving a job.")
+            return
+        filename, _ = QFileDialog.getSaveFileName(self, "Save job", "Artwork.artboard-job", JOB_FILTER)
+        if filename:
+            path = Path(filename)
+            if not path.suffix:
+                path = path.with_suffix(JOB_FILE_EXTENSION)
+                if path.exists() and not self.confirm("Replace job?", f"Replace {path}?"):
+                    return
+            self.save_job_path(path)
+
+    def save_job_path(self, path):
+        if self.busy:
+            return
+        if self.pending:
+            self.warn("Imports in progress", "Wait for the current imports before saving this job.")
+            return
+        if not is_job_file_path(path) or is_snapshot_path(path, self.session.legacy):
+            self.warn("Cannot save job", "Choose an .artboard-job file outside the reserved recovery names.")
+            return
+        if not self.drafts_ready():
+            return
+        self._commit()
+        rows = [replace(p) for p in self.profiles.values()]
+        self._job_operation(partial(save_job, path, rows), "save", path)
+
+    def load_job_dialog(self):
+        if not self.busy:
+            name, _ = QFileDialog.getOpenFileName(self, "Load job", "", JOB_FILTER + ";;All files (*.*)")
+            if name:
+                self.load_job_path(Path(name))
+
+    def load_job_path(self, path):
+        if not self.busy:
+            self._job_operation(partial(read_job, path), "load", path)
+
+    def _job_operation(self, fn, verb, path):
+        self.job_busy = True
+        self._enable()
+        self._status("Saving job…" if verb == "save" else "Reading job…")
+
+        def finished(result, error):
+            try:
+                if error:
+                    self.warn(f"Could not {verb} job", str(error))
+                elif verb == "save":
+                    self._status(f"Saved {path.name}", temporary=True)
+                elif not (self.profiles or self.pending) or self.confirm(
+                    "Replace current queue?", "Replace this queue and any pending imports with the saved job?"
+                ):
+                    self.replace_queue(result[0])
+                    self._status(f"Loaded {path.name}", temporary=True)
+                else:
+                    self._restore_status()
+            finally:
+                self.job_busy = False
+                self._enable()
+                self.flush_imports()
+        self.workers.start(fn, finished)
+
+    def persist(self, presets=None):
+        old = self.session.settings
+        source = self.profile or old
+        files = list(dict.fromkeys([p.file_path for p in self.profiles.values()] + (old.recent_files or [])))[:10]
+        folder = str(self.directory or "")
+        folders = list(dict.fromkeys(([folder] if folder else []) + (old.recent_output_dirs or [])))[:10]
+        # resize() takes the client size, move() takes the outer frame position.
+        # Saving the client origin instead adds one title bar on every launch.
+        normal = not (self.isMaximized() or self.isMinimized() or self.isFullScreen())
+        rect = self.geometry() if normal else self.normalGeometry()
+        origin = self.pos() if normal else self._normal_position
+        geometry = f"{rect.width()}x{rect.height()}+{origin.x()}+{origin.y()}"
+        settings = AppSettings(
+            **defaults(source), last_input_path=self.profile.file_path if self.profile else old.last_input_path,
+            last_output_dir=folder, recent_files=files, recent_output_dirs=folders, theme=self.theme,
+            window_geometry=geometry, presets=dict(old.presets or {}) if presets is None else presets,
+        )
+        try:
+            save_settings(settings, previous_presets=old.presets or {})
+        except (OSError, ValueError) as exc:
+            self.log(f"[WARN] Cannot save settings: {exc}")
+            if presets is not None:
+                self.session.settings.presets = load_settings().presets
+                self.refresh_presets()
+                self.warn("Preset was not saved", str(exc))
+            return False
+        self.session.settings = settings
+        self.refresh_presets()
+        return True
+
+    def refresh_presets(self, current=None):
+        name = self.presets.currentText() if current is None else current
+        self.presets.clear()
+        self.presets.addItems(sorted(self.session.settings.presets or {}, key=str.casefold))
+        if self.presets.findText(name) >= 0:
+            self.presets.setCurrentText(name)
+        self.apply_button.setEnabled(bool(self.presets.count()))
+        self.delete_preset_button.setEnabled(bool(self.presets.count()))
+
+    def save_preset(self):
+        if self.busy or not self.profile:
+            return
+        name, ok = QInputDialog.getText(self, "Save export preset", "Preset name")
+        name = name.strip()
+        if not ok or not name:
+            return
+        presets = dict(self.session.settings.presets or {})
+        if name in presets and not self.confirm("Replace preset?", f"Replace “{name}”?"):
+            return
+        presets[name] = defaults(self.profile)
+        if self.persist(presets):
+            self.refresh_presets(name)
+            self._status(f"Saved preset “{name}”", temporary=True)
+
+    def apply_preset(self):
+        name = self.presets.currentText()
+        preset = (self.session.settings.presets or {}).get(name)
+        if self.busy or not preset or not self.profile:
+            return
+        values = defaults(AppSettings(**preset))
+        values["overlap_marks"] = str(values["overlap_marks"]).casefold() == "true"
+        for key, value in values.items():
+            setattr(self.profile, key, value)
+        self.profile.raster_export_format = values["export_format"]
+        self.profile.apply_export_mode_rules()
+        self._sync(edited=True)
+        self._commit()
+        self._status(f"Applied “{name}”. Artwork dimensions unchanged.", temporary=True)
+
+    def delete_preset(self):
+        name = self.presets.currentText()
+        presets = dict(self.session.settings.presets or {})
+        if not self.busy and name in presets and self.confirm("Delete preset?", f"Delete “{name}”?"):
+            del presets[name]
+            if self.persist(presets):
+                self._status(f"Deleted “{name}”", temporary=True)

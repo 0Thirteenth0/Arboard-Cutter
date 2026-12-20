@@ -12,14 +12,14 @@ hiddenimports = [
     'imagecodecs._jpegxr', 'imagecodecs._lerc', 'imagecodecs._webp',
 ]
 datas += [('assets/artboard_cutter.ico', 'assets')]
-datas += [('assets/icons', 'assets/icons')]
+datas += [('docs/examples/Harbor.pdf', 'docs/examples')]
 datas += [('LICENSE', '.'), ('NOTICE', '.'), ('THIRD_PARTY_NOTICES.md', '.')]
-datas += [('build/licenses', 'licenses')]
+datas += [('build/qt/licenses', 'licenses')]
 tmp_ret = collect_all('pymupdf')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('PIL')
+tmp_ret = collect_all('PIL', include_py_files=False,
+                      filter_submodules=lambda name: name not in {'PIL.ImageTk', 'PIL._tkinter_finder'})
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-# PyInstaller's tkinterdnd2 hook selects the Windows x64 DLL and Tcl scripts.
 
 
 a = Analysis(
@@ -28,10 +28,10 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    hookspath=['packaging_hooks'],
+    hookspath=[],
     hooksconfig={},
-    runtime_hooks=['packaging_hooks/pyi_rth_tkinter.py'],
-    excludes=[],
+    runtime_hooks=[],
+    excludes=['tkinter', '_tkinter', 'tkinterdnd2', 'PIL.ImageTk', 'PIL._tkinter_finder'],
     noarchive=False,
     optimize=0,
 )

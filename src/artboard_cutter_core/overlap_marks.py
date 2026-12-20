@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from .cuts import EPS, CutSheet
 from .layout import PanelLayout
 from .units import mm_to_pt
 
@@ -30,10 +31,41 @@ class OverlapMarks:
     panel_width_mm: float
     bleed_mm: float
     opacity_percent: int = DEFAULT_MARK_OPACITY
+    segments: tuple[tuple[float, float, float, float], ...] = ()
 
 
 def mark_length_mm(bleed_mm: float) -> float:
     return bleed_mm / 2
+
+
+def cut_ticks(sheet, bleed):
+    """Mark only joins reaching the artwork perimeter. Cutout and gap bleed stays clean."""
+    left = sheet.content_left - sheet.outer_left
+    top = sheet.content_top - sheet.outer_top
+    height = sheet.content_bottom - sheet.content_top
+    tick = mark_length_mm(bleed)
+    for side, runs in sheet.sides.items():
+        vertical = side in ("left", "right")
+        size = height if vertical else sheet.width
+        ends = ("top", "bottom") if vertical else ("left", "right")
+        for run in runs:
+            if not run.neighbor_extra:
+                continue
+            center = run.neighbor_extra
+            if side in ("bottom", "right"):
+                center = (sheet.width if vertical else height) - center
+            for at_end, perpendicular in enumerate(ends):
+                if perpendicular not in sheet.outer_sides:
+                    continue
+                if (size - run.end if at_end else run.start) > EPS:
+                    continue
+                if not any(s.start <= center <= s.end and s.neighbor_extra is None
+                           for s in sheet.sides[perpendicular]):
+                    continue
+                pos = (left if vertical else top) + center
+                a = (top if vertical else left) + (size + bleed if at_end else -bleed)
+                b = a - tick if at_end else a + tick
+                yield (pos, a, pos, b) if vertical else (a, pos, b, pos)
 
 
 def panel_marks(
@@ -44,6 +76,9 @@ def panel_marks(
     if not enabled or bleed_mm <= 0 or not opacity_percent:
         return None
     panel = panels[index]
+    if isinstance(panel, CutSheet):
+        ticks = tuple(cut_ticks(panel, bleed_mm))
+        return OverlapMarks((), panel.outer_width, bleed_mm, opacity_percent, ticks) if ticks else None
     positions = []
     # In Left mode the preceding panel ends at the seam, so it never
     # extends into this panel and there is no mark on this side.
@@ -70,6 +105,8 @@ def check_height_fit_marks(panels: list[PanelLayout], bleed_mm: float, artwork_w
 
 
 def _segments_pt(marks: OverlapMarks, height_pt: float):
+    if marks.segments:
+        return
     if 2 * mm_to_pt(marks.bleed_mm) >= height_pt:
         raise ValueError(
             "Overlap marks need a finished area between the top and bottom bleed. "
@@ -112,6 +149,12 @@ def pdf_mark_commands(marks: OverlapMarks | None, height_pt: float) -> tuple[str
         f"{x:.8f} {start:.8f} m {x:.8f} {end:.8f} l\n"
         for x, start, end in _segments_pt(marks, height_pt)
     )
+    if marks.segments:
+        lines = "".join(
+            f"{mm_to_pt(x):.8f} {height_pt-mm_to_pt(y):.8f} m "
+            f"{mm_to_pt(r):.8f} {height_pt-mm_to_pt(b):.8f} l\n"
+            for x, y, r, b in marks.segments
+        )
     if not lines:
         return "", b""
     states = []

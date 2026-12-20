@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+  <defs>
+    <linearGradient id="sky" gradientUnits="userSpaceOnUse" x1="27" y1="16" x2="61" y2="60">
+      <stop stop-color="#173af6"/>
+      <stop offset="1" stop-color="#03a5ff"/>
+    </linearGradient>
+    <linearGradient id="wave" gradientUnits="userSpaceOnUse" x1="35" y1="38" x2="48" y2="76">
+      <stop stop-color="#39eacb"/>
+      <stop offset="1" stop-color="#04b8fb"/>
+    </linearGradient>
+    <linearGradient id="sea" gradientUnits="userSpaceOnUse" x1="64" y1="42" x2="87" y2="90">
+      <stop stop-color="#0955ef"/>
+      <stop offset="1" stop-color="#111097"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M5 26Q5 9 22 9H29Q31 9 31 11V85Q31 87 29 87H22Q5 87 5 70ZM37 9H59Q61 9 61 11V85Q61 87 59 87H37Q35 87 35 85V11Q35 9 37 9ZM67 9H74Q91 9 91 26V70Q91 87 74 87H67Q65 87 65 85V11Q65 9 67 9Z"/>
+  <path fill="url(#wave)" d="M5 70C10 61 20 56 31 52V85Q31 87 29 87H22Q5 87 5 70ZM35 50.6C44 47.5 53 45 61 40.8V85Q61 87 59 87H37Q35 87 35 85ZM65 38.6C75 33 83 26 88.7 16.5Q91 20 91 26V70Q91 87 74 87H67Q65 87 65 85Z"/>
+  <path fill="url(#sea)" d="M7.7 80C14 73 22 70 31 68V85Q31 87 29 87H22Q11.7 87 7.7 80ZM35 67.1C43 65.4 52 64 61 61V85Q61 87 59 87H37Q35 87 35 85ZM65 59.55C75 55.7 84 50.1 91 42V70Q91 87 74 87H67Q65 87 65 85Z"/>
+</svg>

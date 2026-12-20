@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-import artboard_cutter_gui_advanced as gui
+import tests.tk_reference as gui
 from src.artboard_cutter_core.units import pt_to_mm
 from tests.test_queue_safety import QueueWindowTestCase
 
@@ -237,7 +237,7 @@ class StudioInteractionTests(QueueWindowTestCase):
         self.assertTrue(tree.bbox(tree.get_children()[0]))
         self.assertFalse(tree.bbox(app._active_iid))
 
-    @patch("artboard_cutter_gui_advanced.client_animation_enabled", return_value=False)
+    @patch("tests.tk_reference.client_animation_enabled", return_value=False)
     def test_fractional_wheel_events_match_one_complete_notch(self, _effects):
         app = self.studio(geometry="760x520")
         app.icc_mode_var.set("Convert")

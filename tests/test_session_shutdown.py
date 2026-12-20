@@ -2,7 +2,7 @@
 
 from unittest.mock import patch
 
-import artboard_cutter_gui_advanced as gui
+import tests.tk_reference as gui
 from src.artboard_cutter_core.jobs import default_recovery_job_path, load_job, save_job
 from src.artboard_cutter_core.profiles import ArtworkProfile
 from tests.test_queue_safety import QueueWindowTestCase

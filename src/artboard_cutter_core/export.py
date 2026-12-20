@@ -5,12 +5,18 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .concurrency import PDF_OPERATION_LOCK
+from .cuts import Cuts, build_layout, panel_labels
 from .errors import ExportCancelled, ExportError, error_message
-from .layout import compute_panel_layout, format_panel_label
+from .layout import format_panel_label
 from .logging_config import get_logger, log_event
 from .lossless_tiff_pdf import export_lossless_image_pdf, inspect_lossless_tiff
 from .output_io import OutputPlan, build_output_paths, protect_sources
-from .overlap_marks import DEFAULT_MARK_OPACITY, mark_length_mm, parse_mark_opacity
+from .overlap_marks import (
+    DEFAULT_MARK_OPACITY,
+    cut_ticks,
+    mark_length_mm,
+    parse_mark_opacity,
+)
 from .pdf_io import open_pdf_robust
 from .profiles import validate_output_name
 from .raster_export import export_artboards_streaming_from_src
@@ -45,6 +51,7 @@ class ExportOptions:
     output_plan: OutputPlan | None = None
     overlap_marks: bool = False
     overlap_mark_opacity: int = DEFAULT_MARK_OPACITY
+    cuts: Cuts | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +123,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
             export_format=options.export_fmt,
             preserve_vectors=options.preserve_vectors,
             color_mode=options.color_mode,
+            vertical=options.cuts is None,
         )
         if src is not None and (options.page_index < 0 or options.page_index >= src.page_count):
             raise ValueError(
@@ -129,11 +137,13 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
 
         bleed_eff = values.bleed_mm
         opacity = parse_mark_opacity(options.overlap_mark_opacity) if options.overlap_marks else 0
-        panel_layout, target_w_mm, overlap_mm = compute_panel_layout(
-            values.widths_mm,
+        if options.cuts and options.vector_fit_mode != "stretch":
+            raise ValueError("Use the full artwork dimensions with two-dimensional layouts.")
+        panel_layout, target_w_mm, overlap_mm = build_layout(
+            values.widths_mm, values.height_mm,
             bleed_eff,
             values.overlap_mm,
-            values.overlap_mode,
+            values.overlap_mode, options.cuts,
         )
         target_h_mm = values.height_mm + 2 * bleed_eff
         target_w_pt = mm_to_pt(target_w_mm)
@@ -154,14 +164,24 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
             log_cb(f"Input: {file_path}")
             log_cb(
                 f"Bleed: {values.bleed_mm:.1f} mm   Overlap: {overlap_mm:.1f} mm   "
-                f"Mode: {values.overlap_mode}   Height: {values.height_mm:.1f} mm   Artboards: {len(values.widths_mm)}"
+                f"Mode: {values.overlap_mode}   Height: {values.height_mm:.1f} mm   Artboards: {len(panel_layout)}"
             )
-            log_cb(f"Widths: {', '.join(map(format_panel_label, values.widths_mm))} mm")
+            if options.cuts:
+                labels = panel_labels(options.cuts.leaves(sum(values.widths_mm), values.height_mm))
+                for sheet, label in zip(panel_layout, labels, strict=True):
+                    log_cb(f"Output {sheet.index} · Panel {label}: "
+                           f"{sheet.width:g} × {sheet.content_bottom-sheet.content_top:g} mm"
+                           f" at ({sheet.content_left-bleed_eff:g}, {sheet.content_top-bleed_eff:g})")
+            else:
+                log_cb(f"Widths: {', '.join(map(format_panel_label, values.widths_mm))} mm")
             if options.overlap_marks:
                 if not opacity:
                     log_cb("Overlap marks off at 0% opacity.")
                 elif bleed_eff > 0 and overlap_mm > 0 and len(panel_layout) > 1:
-                    log_cb(f"Overlap marks: {mark_length_mm(bleed_eff):g} mm from each outer edge at {opacity}% opacity.")
+                    if options.cuts and not any(next(cut_ticks(p, bleed_eff), None) for p in panel_layout):
+                        log_cb("Overlap marks skipped. No joins reach the outside bleed.")
+                    else:
+                        log_cb(f"Overlap marks: {mark_length_mm(bleed_eff):g} mm in outside bleed at {opacity}% opacity.")
                 else:
                     log_cb("Overlap marks skipped. They require bleed, overlap and at least two panels.")
             if preserve_vectors and not native_image and options.vector_fit_mode == "width":
@@ -201,7 +221,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
 
         if native_image:
             output_paths = export_lossless_image_pdf(
-                file_path,
+                file_path, cuts=options.cuts,
                 page_index=options.page_index,
                 widths_mm=values.widths_mm,
                 height_mm=values.height_mm,
@@ -230,7 +250,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 values.overlap_mode,
                 base_name,
                 outdir,
-                fit_mode=options.vector_fit_mode,
+                fit_mode=options.vector_fit_mode, cuts=options.cuts,
                 page_index=options.page_index,
                 overlap_marks=options.overlap_marks,
                 overlap_mark_opacity=opacity,
@@ -262,7 +282,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 cleanup_stale=options.cleanup_stale,
                 cancel_check=options.cancel_check,
                 color_mode=values.color_mode,
-                source_path=file_path,
+                source_path=file_path, cuts=options.cuts,
                 overlap_marks=options.overlap_marks,
                 overlap_mark_opacity=opacity,
                 icc_mode=options.icc_mode,

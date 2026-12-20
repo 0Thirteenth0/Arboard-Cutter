@@ -1,0 +1,537 @@
+"""Panel, print and color controls for the active artwork."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QButtonGroup, QFileDialog, QSizePolicy, QStackedWidget
+
+from src.artboard_cutter_core.batch import export_options, validate_profile
+from src.artboard_cutter_core.color_management import ICC_MODES, RENDERING_INTENTS
+from src.artboard_cutter_core.layout import (
+    artwork_scale,
+    format_panel_label,
+    format_panel_widths,
+    panel_width_tokens,
+    parse_widths_list,
+    redistribute_panel_widths,
+)
+from src.artboard_cutter_core.modes import is_pdf_preserve_mode
+from src.artboard_cutter_core.overlap_marks import (
+    cut_ticks,
+    mark_length_mm,
+    raster_mark_ranges,
+)
+from src.artboard_cutter_core.raster_export import (
+    choose_safe_raster_dpi,
+    render_dimensions,
+)
+from src.artboard_cutter_core.settings import EXPORT_PRESET_FIELDS
+from src.artboard_cutter_core.units import mm_to_pt
+from src.artboard_cutter_core.workflow import PendingExportJob
+
+from .controls import (
+    Choice,
+    Count,
+    Field,
+    Inspector,
+    Opacity,
+    Switch,
+    Widths,
+    above,
+    box,
+    label,
+    line,
+    row,
+)
+from .pieces import PieceInspector
+
+EDIT_FIELDS = ("cuts", "panel_widths", "height_mm", "pending_panel_count", "raster_export_format",
+               "preserve_vectors", "vector_fit_mode", *EXPORT_PRESET_FIELDS)
+
+
+@dataclass
+class History:
+    committed: dict
+    undo: list = field(default_factory=list)
+    redo: list = field(default_factory=list)
+
+
+def measurements(profile):
+    return {name: getattr(profile, name) for name in EDIT_FIELDS}
+
+
+def mark_feedback(options, canvas):
+    """Do not show registration strokes that would cross the raster trim boundary."""
+    if not options.overlap_marks:
+        return ""
+    if not options.overlap_mark_opacity:
+        return "Marks are invisible at 0% opacity."
+    if len(canvas.panels) < 2 or not options.bleed_mm or not options.overlap_mm:
+        return "Marks need two panels, positive bleed and overlap."
+    if options.cuts:
+        if not any(next(cut_ticks(p, options.bleed_mm), None) for p in canvas.panels):
+            return "No joins reach the outside bleed."
+        if options.export_fmt != "pdf":
+            dpi = options.dpi
+            jpeg = options.export_fmt == "jpg"
+            if jpeg:
+                sizes = [(mm_to_pt(p.outer_width), mm_to_pt(p.outer_height)) for p in canvas.panels]
+                dpi, _ = choose_safe_raster_dpi(sizes, dpi, options.color_mode, "jpg", layout=canvas.panels)
+            drawn, skipped = canvas.prepare_raster_ticks(dpi, jpeg)
+            if skipped:
+                return f"Marks skipped ({skipped} of {drawn + skipped}). Increase bleed or DPI."
+        return ""
+    if options.export_fmt != "pdf":
+        size = mm_to_pt(max(p.outer_width for p in canvas.panels)), mm_to_pt(canvas.page_h)
+        dpi = options.dpi
+        jpeg = options.export_fmt == "jpg"
+        if jpeg:
+            dpi, _ = choose_safe_raster_dpi([size], dpi, options.color_mode, "jpg", layout=canvas.panels)
+        _, height = render_dimensions(*size, dpi)
+        if not raster_mark_ranges(options.bleed_mm, canvas.page_h, height, jpeg=jpeg):
+            return "Marks skipped. Increase bleed or DPI."
+    return ""
+
+
+class Editor:
+    def _inspector_page(self):
+        scroll = Inspector()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        controls = box("inspector", vertical=True, margins=(17, 12, 17, 14), spacing=9)
+        scroll.setWidget(controls)
+        self.pages.addWidget(scroll)
+        return controls.layout()
+
+    def _inspector(self):
+        panel = box("inspector", vertical=True, spacing=0)
+        self.pages = QStackedWidget()
+        self.page_tabs = QButtonGroup(self)
+        tabs = box(margins=(12, 0, 12, 0), spacing=4)
+        for i, name in enumerate(("Layout", "Output")):
+            tab = self.button(name, f"Show {name.lower()} settings", partial(self.pages.setCurrentIndex, i),
+                              kind="tab")
+            tab.setCheckable(True)
+            tab.setFixedSize(94, 46)
+            self.page_tabs.addButton(tab, i)
+            tabs.layout().addWidget(tab)
+        tabs.layout().addStretch()
+        panel.layout().addWidget(tabs)
+        panel.layout().addWidget(line())
+        panel.layout().addWidget(self.pages, 1)
+        self.pages.currentChanged.connect(lambda i: self.page_tabs.button(i).setChecked(True))
+        form = self._inspector_page()
+        self.piece_editor = PieceInspector(self)
+        form.addWidget(self.piece_editor.tabs)
+        self.vertical_controls = box(vertical=True, spacing=10)
+        form.addWidget(self.vertical_controls)
+        reset = self.button("", "Reset dimensions to original size", self.reset, "reset")
+        vertical = self.vertical_controls.layout()
+        vertical.addWidget(row(label("Panel layout", "heading"), None, reset))
+        self.total = Field()
+        self.total.textChanged.connect(self._scale_width)
+        self.total.editingFinished.connect(self._commit)
+        self.height_edit = self._field("height_mm")
+        vertical.addWidget(row(above("Total width", self.total), above("Height", self.height_edit), spacing=12))
+        self.count = Count()
+        self.count.setAccessibleName("Number of equal panels")
+        self.count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.count.setStyleSheet("QLineEdit {background: transparent; padding: 0; border: none;}")
+        self.count.setFixedSize(50, 30)
+        self.count.applied.connect(self._divide)
+        self.count.textChanged.connect(self._count_changed)
+        stepper = box("stepper", spacing=0)
+        for w in (self.button("", "One fewer panel", lambda: self._step(-1), "minus"), self.count,
+                  self.button("", "One more panel", lambda: self._step(1), "plus")):
+            stepper.layout().addWidget(w)
+        self.apply_count = self.button("Set", "Redistribute widths evenly", lambda: self._divide(self.count.value()),
+                                       kind="outline")
+        self.vertical_controls.layout().addWidget(row(label("Panels"), None, stepper, self.apply_count))
+        self.widths = Widths(self._edit_width, self._commit)
+        self.list_view = self.button("Edit list", "Switch between individual widths and a single list",
+                                     self._toggle_list, "panel", "link")
+        self.list_view.setFixedHeight(23)
+        width_group = box(vertical=True, spacing=5)
+        width_group.layout().addWidget(row(label("Panel widths (mm)"), None, self.list_view))
+        width_group.layout().addWidget(self.widths)
+        vertical.addWidget(width_group)
+        form.addWidget(self.piece_editor)
+        form.addWidget(line())
+        form.addWidget(label("Bleed & overlap", "heading"))
+        self.bleed = self._field("bleed_mm")
+        self.overlap = self._field("overlap_mm")
+        self.overlap.setPlaceholderText("Auto")
+        form.addWidget(row(above("Bleed", self.bleed), above("Overlap", self.overlap), spacing=12))
+        segment = box("segment", margins=(3, 3, 3, 3), spacing=3)
+        self.methods = QButtonGroup(self)
+        for name, key in (("Shared", "shared"), ("Left", "left")):
+            button = self.button(" " + name, name + " overlap", partial(self._change, "overlap_mode", name), key)
+            if key == "left":
+                button.setToolTip("The right piece extends left. At horizontal joins the lower piece extends up.")
+            button.setCheckable(True)
+            button.setFixedHeight(29)
+            self.methods.addButton(button)
+            segment.layout().addWidget(button, 1)
+        form.addWidget(segment)
+        self.mark_toggle = Switch()
+        self.mark_toggle.toggled.connect(lambda checked: self._change("overlap_marks", checked))
+        self.mark_rule = label("Outer bleed only", "hint")
+        self.mark_rule.setToolTip("Marks are skipped around openings, in gaps and at interior joins.")
+        form.addWidget(row(label("Overlap marks", "text"), self.mark_rule, None, self.mark_toggle))
+        self.opacity = Opacity(Qt.Orientation.Horizontal)
+        self.opacity.setRange(0, 100)
+        self.opacity.setAccessibleName("Mark opacity")
+        self.opacity.valueChanged.connect(self._slide)
+        self.opacity.sliderReleased.connect(self._commit)
+        self.percent = self._field("overlap_mark_opacity", "%")
+        self.percent.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.percent.setFixedWidth(68)
+        self.percent.setAccessibleName("Mark opacity (%)")
+        self.opacity_row = row(label("Opacity"), self.opacity, self.percent, spacing=12)
+        form.addWidget(self.opacity_row)
+        form.addStretch()
+        form = self._inspector_page()
+        form.addWidget(label("Export format", "heading"))
+        formats = ["Lossless PDF", "Raster PDF", "TIFF", "JPG"]
+        self.mode = Choice(formats, "Export format")
+        self.mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.output_format = Choice(formats, "Output format")
+        self.output_format.currentIndexChanged.connect(self.mode.setCurrentIndex)
+        self.mode.currentIndexChanged.connect(self.output_format.setCurrentIndex)
+        self.mode.currentIndexChanged.connect(self._mode)
+        form.addWidget(self.output_format)
+        self.dpi = self._field("dpi", "")
+        self.color = Choice(["RGB", "CMYK"], "Color mode")
+        self.color.currentTextChanged.connect(lambda value: self._change("color_mode", value))
+        self.raster = row(above("DPI", self.dpi), above("Color", self.color), spacing=12)
+        form.addWidget(self.raster)
+        self.icc = Choice(ICC_MODES, "ICC handling")
+        self.icc.currentTextChanged.connect(lambda text: self._change("icc_mode", text))
+        self.icc_mode_row = above("ICC handling", self.icc)
+        form.addWidget(self.icc_mode_row)
+        self.icc_path = self._field("icc_profile_path", "")
+        self.icc_path.setAccessibleName("Output profile")
+        self.icc_path.setPlaceholderText("Choose an ICC or ICM file")
+        self.profile_row = row(self.icc_path, self.button("", "Browse profiles", self.choose_icc, "open"))
+        form.addWidget(self.profile_row)
+        self.intent = Choice(RENDERING_INTENTS, "Rendering intent")
+        self.intent.currentTextChanged.connect(lambda text: self._change("rendering_intent", text))
+        self.intent_row = above("Rendering intent", self.intent)
+        form.addWidget(self.intent_row)
+        self.mode_note = label("Preserves vectors and original image samples.", "sub")
+        self.mode_note.setWordWrap(True)
+        form.addWidget(self.mode_note)
+        form.addWidget(line())
+        self.presets = Choice([], "Export preset")
+        self.apply_button = self.button("Apply", "Use selected preset", self.apply_preset, kind="outline")
+        self.apply_button.setFixedWidth(64)
+        self.presets.setPlaceholderText("No saved presets")
+        self.delete_preset_button = self.button("Delete", "Delete selected preset", self.delete_preset, kind="link")
+        save = self.button("Save", "Save current export settings as a preset", self.save_preset, kind="link")
+        form.addWidget(row(label("Export preset", "heading"), None, save, self.delete_preset_button))
+        form.addWidget(row(self.presets, self.apply_button))
+        self.refresh_presets()
+        form.addStretch()
+        self._show_mode()
+        return panel
+
+    def choose_icc(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "Select output profile", self.icc_path.text(),
+                                                  "Color profiles (*.icc *.icm);;All files (*.*)")
+        if filename:
+            self.icc_path.setText(filename)
+            self._commit()
+
+    def _field(self, name, unit="mm"):
+        widget = Field(unit)
+        widget.textChanged.connect(lambda value: self._change(name, value, commit=False))
+        widget.editingFinished.connect(self._commit)
+        return widget
+
+    def _count_changed(self, text):
+        if self._syncing or not self.profile or self.busy:
+            return
+        try:
+            current = len(panel_width_tokens(self.profile.panel_widths))
+        except ValueError:
+            current = 0
+        self.profile.pending_panel_count = None if current and self.count.value() == current else text
+        self._refresh(edited=True)
+
+    def _step(self, step):
+        try:
+            n = len(panel_width_tokens(self.profile.panel_widths))
+        except ValueError:
+            n = 0
+        self._divide(max(1, n + step))
+
+    def _divide(self, count):
+        if self._syncing or not self.profile or self.busy:
+            return
+        try:
+            widths = parse_widths_list(self.profile.panel_widths)
+            if not widths or not all(v > 0 for v in widths) or self.active in self.invalid_totals:
+                raise ValueError("Enter a positive width for each panel first.")
+            if not 1 <= count <= 999:
+                raise ValueError("Enter a panel count between 1 and 999.")
+            self._drag_widths(redistribute_panel_widths(sum(widths), count))
+            self._commit()
+        except (ValueError, OverflowError) as exc:
+            self._status(str(exc), True)
+
+    def _toggle_list(self):
+        self.list_mode = not self.list_mode
+        self._show_widths()
+
+    def _render_widths(self, *, update_total=True, update_fields=True):
+        p = self.profile
+        try:
+            widths = parse_widths_list(p.panel_widths)
+            total = sum(widths)
+            valid = bool(widths and math.isfinite(total) and all(w > 0 for w in widths))
+        except (ValueError, OverflowError):
+            valid, widths = False, []
+        current = p.pending_panel_count
+        self.count.setText(current if current is not None else str(len(widths) or 1))
+        if update_total:
+            text = format_panel_label(total) if valid else ""
+            self.total.setText(self.invalid_totals.get(self.active, text))
+        if update_fields:
+            short = valid and len(widths) <= 4
+            self._separate = short and not self.list_mode
+            self.list_view.setVisible(bool(short))
+            self.list_view.setText(" Edit list" if self._separate else " Split fields")
+            fields = panel_width_tokens(p.panel_widths) if self._separate else [p.panel_widths]
+            self.widths.display(fields, self._separate)
+
+    def _show_widths(self, **kwargs):
+        was_syncing = self._syncing
+        self._syncing = True
+        try:
+            self._render_widths(**kwargs)
+        finally:
+            self._syncing = was_syncing
+
+    def _edit_width(self):
+        if self._syncing or not self.profile or self.busy:
+            return
+        tokens = [edit.value.exact for edit in self.widths.fields]
+        # Keep an incomplete measurement invalid even across a row change or recovery.
+        if self._separate:
+            tokens = [v.strip() or "?" for v in tokens]
+        self.profile.panel_widths = " ".join(tokens)
+        if self._separate and any(len(t.split()) > 1 or "," in t for t in tokens):
+            # A pasted width list is visible in its entirety in the list editor.
+            self.list_mode = True
+            self._show_widths()
+        self.invalid_totals.pop(self.active, None)
+        self.profile.pending_panel_count = None
+        self._show_widths(update_fields=False)
+        self._refresh(edited=True)
+
+    def _scale_width(self, text):
+        if self._syncing or not self.profile or self.busy:
+            return
+        try:
+            total = float(text)
+            previous = parse_widths_list(self.profile.panel_widths)
+            if not previous or any(v <= 0 for v in previous):
+                raise ValueError
+            original = sum(previous)
+            scaled = [v / original * total for v in previous]
+            scaled[-1] = total - sum(scaled[:-1])
+            if not all(0 < v < float("inf") for v in scaled):
+                raise ValueError
+        except (ValueError, OverflowError):
+            self.invalid_totals[self.active] = text
+            self._refresh()
+            return
+        self.invalid_totals.pop(self.active, None)
+        self.profile.panel_widths = format_panel_widths(scaled)
+        self._show_widths(update_total=False)
+        self._refresh(edited=True)
+
+    def _drag_widths(self, widths):
+        if not self.profile or self.busy:
+            return
+        self.profile.panel_widths = format_panel_widths(widths)
+        self.profile.pending_panel_count = None
+        self.invalid_totals.pop(self.active, None)
+        self._show_widths()
+        self._refresh(edited=True)
+
+    def _mode(self, index):
+        if self._syncing or not self.profile or self.busy:
+            return
+        if index:
+            self.pages.setCurrentIndex(1)
+        self.profile.export_mode = "PDF Preserve" if index == 0 else "Raster"
+        fmt = ("PDF", "PDF", "TIFF", "JPG")[index]
+        self.profile.export_format = fmt
+        if index:
+            self.profile.raster_export_format = fmt
+        self.profile.apply_export_mode_rules()
+        self._show_mode()
+        self._refresh(edited=True)
+        self._commit()
+
+    def _slide(self, value):
+        if not self._syncing:
+            self.percent.setText(str(value))
+            if not self.opacity.isSliderDown():
+                self._commit()
+
+    def _change(self, name, value, commit=True):
+        if self._syncing or not self.profile or self.busy:
+            return
+        if name in self._original_numbers:
+            shown, exact = self._original_numbers[name]
+            if value == shown:
+                value = exact
+        setattr(self.profile, name, value)
+        if name == "icc_mode":
+            self._show_mode()
+        self._refresh(edited=True)
+        if commit:
+            self._commit()
+
+    def _sync(self, edited=False):
+        self._syncing = True
+        try:
+            p = self.profile
+            self._render_widths()
+            self.piece_editor.sync()
+            self._original_numbers = {}
+            for control, name in ((self.height_edit, "height_mm"), (self.overlap, "overlap_mm"),
+                                  (self.bleed, "bleed_mm")):
+                value = getattr(p, name)
+                try:
+                    shown = format_panel_label(float(value)) if value.strip() else ""
+                except (ValueError, OverflowError):
+                    shown = value
+                control.setText(shown)
+                self._original_numbers[name] = shown, value
+            self.methods.buttons()[int(p.overlap_mode.strip().lower().startswith("left"))].setChecked(True)
+            self.mark_toggle.setChecked(p.overlap_marks)
+            self.percent.setText(p.overlap_mark_opacity)
+            self.dpi.setText(p.dpi)
+            self.color.setCurrentText(p.color_mode)
+            self.icc.setCurrentText(p.icc_mode)
+            self.icc_path.setText(p.icc_profile_path)
+            self.intent.setCurrentText(p.rendering_intent)
+            index = {"PDF": 1, "TIFF": 2, "TIF": 2, "JPG": 3, "JPEG": 3}[p.export_format.upper()]
+            self.mode.setCurrentIndex(0 if is_pdf_preserve_mode(p.export_mode) else index)
+            self._show_mode()
+        finally:
+            self._syncing = False
+        self._refresh(edited=edited)
+
+    def _show_mode(self):
+        lossless = self.mode.currentIndex() == 0
+        self.raster.setVisible(not lossless)
+        self.mode_note.setVisible(lossless)
+        self.icc_mode_row.setVisible(not lossless)
+        self.profile_row.setVisible(not lossless and self.icc.currentText() != "Off")
+        self.intent_row.setVisible(not lossless and self.icc.currentText() == "Convert")
+
+    def _refresh(self, edited=False):
+        p = self.profile
+        if edited:
+            p.mark_edited()
+            self.tree.refresh(self.active)
+            self.schedule_recovery()
+        self.opacity_row.setVisible(p.overlap_marks)
+        self.mark_rule.setVisible(bool(p.cuts))
+        self._valid = False
+        self._syncing = True
+        try:
+            if self.active in self.invalid_totals:
+                raise ValueError("Enter a positive total width.")
+            values = validate_profile(p, preview=True)
+            options = export_options(PendingExportJob(self.active, Path(p.file_path), p.file_name,
+                                                      p.source_page_index, values), Path("."))
+            if options.overlap_marks:
+                self.opacity.setValue(options.overlap_mark_opacity)
+            self.canvas.set_layout(options)
+            warning = mark_feedback(options, self.canvas)
+            self.canvas.show_marks = not warning or bool(self.canvas._ticks)
+            detail = f"{format_panel_label(self.canvas.page_w)} × {format_panel_label(self.canvas.page_h)} mm"
+            extra = "   ·   Including bleed" if options.bleed_mm else ""
+            if p.original_width_mm and p.original_height_mm:
+                sx, sy, stretch = artwork_scale(options.widths_mm, options.height_mm, options.bleed_mm,
+                                                p.original_width_mm, p.original_height_mm)
+                extra += f"   ·   X {sx:.1%}   Y {sy:.1%}" if stretch else f"   ·   Scale {sx:.1%}"
+                if stretch and not warning:
+                    warning = f"Artwork will stretch   ·   X {sx:.1%}   Y {sy:.1%}"
+            finished = f"{format_panel_label(sum(options.widths_mm))} × {format_panel_label(options.height_mm)} mm"
+            self.dimensions.set_value(f"{finished} finished", finished, tooltip=detail + extra)
+            self._valid = True
+            self._feedback = warning
+            if p.pending_panel_count is not None:
+                self._feedback = "Apply the new panel count with Set or Enter."
+            elif options.overlap_marks and not warning:
+                length = format_panel_label(mark_length_mm(options.bleed_mm))
+                self._feedback = f"Overlap marks   ·   {length} mm at {options.overlap_mark_opacity}%"
+        except (ValueError, OverflowError) as exc:
+            self._feedback = str(exc)
+            if "could not convert" in self._feedback:
+                self._feedback = "Enter valid millimetre values for widths, height, bleed and overlap."
+            self.dimensions.set_value("Showing last valid layout" if self.canvas.options else "Check dimensions")
+        finally:
+            self._syncing = False
+        self._restore_status()
+        self._enable()
+
+    def drafts_ready(self, keys=None, *, counts=False):
+        if (keys is None or self.active in keys) and not self.piece_editor.apply_fields():
+            return False
+        for key in self.profiles if keys is None else keys:
+            p = self.profiles[key]
+            if counts and p.pending_panel_count is not None:
+                self.tree.select_key(key)
+                self.count.setFocus()
+                self.warn("Check panel count", f"{p.file_name} has an unapplied panel count. Use Set or Enter.")
+                return False
+            if key in self.invalid_totals:
+                self.tree.select_key(key)
+                self.total.setFocus()
+                self.warn("Check dimensions", f"Enter a valid total width for {p.file_name}.")
+                return False
+        return True
+
+    def _commit(self):
+        if self._syncing or not self._valid or self.busy or not self.profile:
+            return
+        state = self.history[self.active]
+        current = measurements(self.profile)
+        if current != state.committed:
+            state.undo.append(state.committed)
+            state.undo = state.undo[-60:]
+            state.redo.clear()
+            state.committed = current
+            self._enable()
+
+    def _history(self, direction):
+        if not self.profile or self.busy:
+            return
+        state = self.history[self.active]
+        source, target = (state.undo, state.redo) if direction < 0 else (state.redo, state.undo)
+        if source:
+            target.append(state.committed)
+            state.committed = source.pop()
+            self.invalid_totals.pop(self.active, None)
+            for name, value in state.committed.items():
+                setattr(self.profile, name, value)
+            self._sync(edited=True)
+
+    def reset(self):
+        if not self.busy and self.profile and self.profile.reset_size_to_original():
+            self.invalid_totals.pop(self.active, None)
+            self._sync(edited=True)
+            self._commit()
+            self.canvas.fit()
+

@@ -1,6 +1,6 @@
 PyMuPDF==1.28.2
 Pillow==13.0.0
-tkinterdnd2==0.6.2
+PySide6-Essentials==6.12.1
 pywin32==312; platform_system == "Windows"
 numpy==2.5.1
 tifffile==2026.7.31

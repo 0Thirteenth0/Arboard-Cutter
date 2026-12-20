@@ -114,13 +114,13 @@ class JpegDocument:
     def convert_to_pdf(self):
         return self.as_pdf().tobytes(garbage=1)
 
-    def place(self, out, width, height, trim, *, left, artwork_width):
+    def place(self, out, width, height, trim, *, left, artwork_width, sheet=None, artwork_height=None):
         """Clip the original JPEG to a panel without a second scaled form."""
         out.insert_pdf(self.as_pdf())
         page = out[0]
         page.set_mediabox(fitz.Rect(0, 0, width, height))
-        x, w, h, clip = panel_placement(page, width, height, trim, left, artwork_width)
-        matrix = pdf_image_matrix(w, h, x)
+        x, y, w, h, clip = panel_placement(page, width, height, trim, left, artwork_width, sheet, artwork_height)
+        matrix = pdf_image_matrix(w, h, x, y_pt=y)
         name = page.get_images()[0][7]
         content = f"q\n{clip}{matrix}\n{self._orientation}\n/{name} Do\nQ\n"
         out.update_stream(page.get_contents()[0], content.encode("ascii"))

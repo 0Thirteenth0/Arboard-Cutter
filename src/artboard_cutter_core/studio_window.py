@@ -6,24 +6,7 @@ import sys
 from .settings import WINDOW_GEOMETRY_PATTERN
 
 
-def work_areas(window):
-    """Return usable rectangles in desktop coordinates, primary first."""
-    if sys.platform == "win32":
-        try:
-            import win32api
-        except ImportError:
-            pass
-        else:
-            try:
-                monitors = [win32api.GetMonitorInfo(handle) for handle, _, _ in win32api.EnumDisplayMonitors()]
-                if monitors:
-                    return [m["Work"] for m in sorted(monitors, key=lambda m: m["Flags"], reverse=True)]
-            except win32api.error:
-                pass
-    return [(0, 0, window.winfo_screenwidth(), window.winfo_screenheight())]
-
-
-def window_placement(saved, areas, scale):
+def window_placement(saved, areas, scale, *, minimum_size=(760, 520)):
     """Fit the client area and native window frame even if a monitor disappeared."""
     primary = areas[0]
     area = primary
@@ -48,7 +31,7 @@ def window_placement(saved, areas, scale):
     left, top, right, bottom = area
     max_w = max(1, right - left - frame_w)
     max_h = max(1, bottom - top - frame_h)
-    minimum = min(max_w, round(760 * scale)), min(max_h, round(520 * scale))
+    minimum = min(max_w, round(minimum_size[0] * scale)), min(max_h, round(minimum_size[1] * scale))
     width = min(max_w, max(minimum[0], width))
     height = min(max_h, max(minimum[1], height))
     if x is None:

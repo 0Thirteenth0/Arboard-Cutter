@@ -22,7 +22,9 @@ An unsigned x64 distribution contains exactly five files. Keep the standalone pr
 
 Run `.\tools\test_installer.ps1 -PackageDirectory <folder>` on a fresh GitHub-hosted Windows x64 runner. Supply the portable executable, installer and license ZIP from the same candidate. The script refuses to run on an ordinary developer workstation. Never replace a working installation to test a build. The Windows workflow also runs the script on each CI build.
 
-For 1.4.0 the upgrade baseline is the [published 1.3.0 release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/tag/v1.3.0). The test downloads its installer and notices and checks their pinned hashes before use. It exercises a clean install and removal, then installs 1.3.0 at a custom path with the desktop shortcut disabled. The candidate must retain both choices through upgrade and reinstall.
+The upgrade baseline is the [published 1.4.0 release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/tag/v1.4.0). The test verifies the pinned installer and notice hashes. It checks a clean install and removal, then upgrades a default installation after asking Windows to render its old desktop icon. A second upgrade and reinstall must preserve a custom path and the choice to omit the desktop shortcut. Check that obsolete Tk notices are removed and the Qt notices match the candidate license bundle.
+
+The test compares the installed icon against the source artwork and checks how Windows renders the shortcuts at 16, 32, 48, 64 and 96 pixels. When testing only the packaged files, pass the approved ICO file's SHA-256 as `-ExpectedIconSHA256`. The script saves rendered PNGs under `Artboard installation checks\Icon checks` in the runner's temporary directory.
 
 Check the installed bytes against the portable executable, verify the shortcuts, job association and notices, and run the application self-tests. After removal, verify that the application files and registrations are gone, settings and saved jobs survive, and the portable program still works. Update the baseline version and hashes in `tools/test_installer.ps1` when preparing the next release.
 
@@ -45,7 +47,7 @@ the official MuPDF server:
 - SHA-256: `44075a84e329db55b9bef5f342a70fd26d69e48ad1d33cb89d9664581c641156`
 
 `tools/collect_licenses.py` copies upstream notices verbatim from the pinned build
-environment into `build/licenses/` and writes a version manifest. Both the batch
-build and CI run it before PyInstaller; missing required notices fail the build.
+environment into `build/qt/licenses/` and writes a version manifest. It also includes the GPLv3 and LGPLv3 texts under `assets/licenses/`. Both the batch
+build and CI run it before PyInstaller. Missing required notices fail the build.
 The installer then includes the same license directory. No signing certificate,
 commercial PyMuPDF key, or signing charge is involved.

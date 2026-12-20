@@ -3,7 +3,7 @@ import threading
 from pathlib import Path
 from typing import BinaryIO
 
-# PyMuPDF documents are processed on background threads to keep tkinter
+# PyMuPDF documents are processed on background threads to keep the GUI
 # responsive, but library operations are serialized for process-wide safety.
 PDF_OPERATION_LOCK = threading.RLock()
 

@@ -17,14 +17,13 @@ Some upstream notices cover optional codecs that the application does not use.
 | --- | --- | --- |
 | PyMuPDF and MuPDF | 1.28.2 | AGPLv3; [PyMuPDF source](https://pypi.org/project/PyMuPDF/1.28.2/#files) and [MuPDF source](https://mupdf.com/downloads/archive/mupdf-1.28.2-source.tar.gz) |
 | Pillow | 13.0.0 | MIT-CMU/Pillow license and bundled-library notices; [source](https://pypi.org/project/Pillow/13.0.0/#files) |
-| tkinterdnd2 | 0.6.2 | MIT; [source](https://pypi.org/project/tkinterdnd2/0.6.2/#files) |
-| TkDND | Supplied by tkinterdnd2 | Tcl-style permissive notice in `licenses/TkDND/tkdnd.tcl`; [upstream](https://github.com/petasis/tkdnd) |
+| Qt 6 | 6.12.1 | Open-source Qt libraries and plugins. [Module notices](https://doc.qt.io/qt-6/licenses-used-in-qt.html) and [Qt source](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/) |
+| PySide6 Essentials and Shiboken6 | 6.12.1 | [Qt for Python licenses](https://doc.qt.io/qtforpython-6/licenses.html) and [source](https://code.qt.io/cgit/pyside/pyside-setup.git/tree/?h=v6.12.1). See `licenses/Qt/gpl-3.0.txt` and `licenses/Qt/lgpl-3.0.txt`. |
 | pywin32 | 312 | Python/PSF-style and component-specific notices; [source](https://github.com/mhammond/pywin32/tree/b312) |
 | NumPy | 2.5.1 | BSD-3-Clause and bundled-library notices/exceptions; [source](https://pypi.org/project/numpy/2.5.1/#files) |
 | tifffile | 2026.7.31 | BSD-3-Clause; [source](https://pypi.org/project/tifffile/2026.7.31/#files) |
 | imagecodecs | 2026.6.26 | BSD-3-Clause and codec-specific terms; [source](https://pypi.org/project/imagecodecs/2026.6.26/#files) |
 | CPython | See `python` in `licenses/manifest.json` | PSF and bundled-library notices. [Source releases](https://www.python.org/downloads/source/) |
-| Tcl/Tk | 8.6 (CPython runtime) | Tcl/Tk permissive terms; Python's license and Tk's `license.terms` are included |
 | PyInstaller bootloader/runtime | 6.22.0 | GPL with bootloader distribution exception; [source](https://pypi.org/project/pyinstaller/6.22.0/#files) |
 
 ## Corresponding source and rebuilding

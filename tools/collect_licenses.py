@@ -8,7 +8,7 @@ from importlib import metadata
 from pathlib import Path
 
 DISTRIBUTIONS = (
-    'PyMuPDF', 'Pillow', 'tkinterdnd2', 'pywin32', 'numpy',
+    'PyMuPDF', 'Pillow', 'PySide6-Essentials', 'shiboken6', 'pywin32', 'numpy',
     'tifffile', 'imagecodecs', 'pyinstaller',
 )
 
@@ -44,12 +44,12 @@ def collect_licenses(target: Path) -> dict:
 
     # CPython's combined license includes notices for its bundled libraries.
     runtime = Path(sys.base_prefix)
-    # TkDND's complete license is in its script header, not the Python wrapper license.
-    dnd = metadata.distribution('tkinterdnd2')
+    # The wheels do not always include the open-source license texts.
+    qt = Path(__file__).resolve().parents[1] / 'assets' / 'licenses'
     runtime_files = {
         Path('Python/LICENSE.txt'): runtime / 'LICENSE.txt',
-        Path('TclTk/license.terms'): runtime / 'tcl' / 'tk8.6' / 'license.terms',
-        Path('TkDND/tkdnd.tcl'): Path(dnd.locate_file('tkinterdnd2/tkdnd/win-x64/tkdnd.tcl')),
+        Path('Qt/gpl-3.0.txt'): qt / 'gpl-3.0.txt',
+        Path('Qt/lgpl-3.0.txt'): qt / 'lgpl-3.0.txt',
     }
     copies.update(runtime_files)
     manifest['runtime_files'] = sorted(path.as_posix() for path in runtime_files)
@@ -75,5 +75,5 @@ def collect_licenses(target: Path) -> dict:
 
 if __name__ == '__main__':
     root = Path(__file__).resolve().parents[1]
-    result = collect_licenses(root / 'build' / 'licenses')
-    print(f"Collected notices for {len(result['distributions'])} distributions and Python/Tcl/Tk/TkDND")
+    result = collect_licenses(root / 'build' / 'qt' / 'licenses')
+    print(f"Collected notices for {len(result['distributions'])} distributions and Python/Qt")

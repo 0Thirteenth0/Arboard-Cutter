@@ -1,6 +1,22 @@
 # Testing Notes
 
-## Local Tcl/Tk Runtime
+## Current Qt desktop
+
+The application starts in PySide6. Install `requirements-dev.txt` and use a Windows desktop for the full suite. The [Qt workspace guide](qt-migration.md) includes reproduction commands, measured timings and the scope of the output checks.
+
+- Run `python -m unittest discover -s tests -v`. The `test_qt_*.py` modules exercise the production window and the desktop export pipeline. The original Tk-specific tests still exercise the v1.4.0 comparison window in `tests/tk_reference.py`. Count them separately when assessing Qt coverage.
+- Repeat the workspace tests with `$env:QT_SCALE_FACTOR='1.5'` and `'2'` in a fresh PowerShell session. Remove the override before benchmarking. Verify that the window fits the work area, including its title bar. On compact screens use **Queue** to switch between preview and list.
+- Keep `pdftoppm` on PATH to compare both PDF readers. `python tools/compare_outputs.py --copies 10 --release-reference --require-poppler` requires the v1.4.0 commit in local Git history. Without `--release-reference` it uses the Tk test fixture with the working tree's engine.
+- The source ZIP includes the fixture, regression tests and benchmark tools. The Windows executable omits Tk and the comparison code. Run its `--self-test` before release, then verify job-file launches, upgrades, reinstall and removal on a disposable Windows runner.
+- The packaged check opens the Harbor sample and a large PNG through the GUI and checks both rendering paths. Run `python -m unittest tests.test_qt_renderer -v` to exercise child startup, cancellation and retry, source and destination approvals, profile capture and shutdown. Check that a second process appears only when needed and exits with the window.
+
+### Two-dimensional layouts
+
+Run `python -m unittest tests.test_cuts tests.test_qt_cuts tests.test_qt_print_workspace -v` for the LED and Manual checks. Install Poppler on PATH to include its rendering comparison. These tests cover a 3,800 mm artwork with a 2,400 mm anchored crop, off-center openings, horizontal splits, manual movement and snapping, numeric edits, undo, queue changes, job compatibility and preflight. They compare source coordinates with the rendered sheets and check the stored 16-bit TIFF samples, alpha and ICC data.
+
+For a visual check, open Harbor, switch to **LED screen**, then switch to **Manual**. Compare with the [example dimensions](qt-migration.md#led-screen). The middle has two printed leaves. In **Print pieces**, verify the sheet sizes and select a thumbnail. In Manual, the matching tree row and crop should be selected. With Shared marks on, compare marked and unmarked exports. All differences must lie in the full artwork's outer bleed. Check the LED opening, Manual gaps and the finished panels for stray ink. Check the short stepped margins on the two long side sheets. The artwork continues by the overlap allowance where pieces touch and by the bleed allowance beside the opening. Switch to **Left** and confirm the upper piece stays at the seam when two manual rows touch. Make a small physical proof before using new overlap settings on a production run.
+
+## Historical Tk comparison runtime
 
 GUI smoke tests are guarded so restricted environments without access to the
 local Tcl library report a skip. On the Windows host, the current Python 3.14
@@ -65,20 +81,20 @@ instead of failing unrelated CI jobs.
 
 ## Manual GUI Validation
 
-Run these checks after `tkinter.Tk()` works locally:
+Start the development desktop with `python artboard_cutter_gui_advanced.py`.
 
 - Set the panel count directly and confirm every panel is redistributed across the unchanged total artwork width.
 - Export ICC-managed JPG, TIFF, and raster PDF and inspect the embedded profile/output intent in the production color tool.
 - Cancel a multi-job run, simulate an abnormal shutdown, restore the recovery queue, and use `Retry / Resume`.
 - Review the preflight panel count, effective DPI, estimated size, BigTIFF status, and free-space warning before continuing.
 
-- Launch `python artboard_cutter_gui_advanced.py`.
+- Open the Harbor sample and confirm all three panels appear.
 - Add one single-page file and one multi-page/AI-compatible file.
 - Confirm selecting different queue rows restores each row's independent width,
   height, bleed, overlap, overlap mode, DPI, export format, and export mode.
-- Confirm parent queue selection toggles all child rows and child row selection
-  updates the parent `n/n selected` status.
-- Use `Reset Size` on one child row and confirm no other child row changes.
+- Confirm checking a parent row toggles all child rows and checking a child
+  updates the parent `n/n selected` status. Highlighting a row alone leaves checks unchanged.
+- Use the reset arrow on one child row and confirm no other child row changes.
 - Switch every built-in theme and confirm labels, radio selections, buttons,
   queue rows, queue headings, and preview overlays remain readable.
 - Confirm field labels blend into their card surface and do not appear as
@@ -127,14 +143,14 @@ Run these checks after `tkinter.Tk()` works locally:
 - Shrink the window in both dimensions. Check the first queue checkbox and
   Remove action after the size columns disappear. Scroll the settings on the
   right and confirm the export controls stay visible.
-- Switch between Queue and Activity log below the preview. Use Hide and Show,
+- Switch between Queue and Activity log below the preview. Use Ctrl+J twice,
   then check that the same view, artwork and selection return.
 
 ## Preview/Export Equivalence
 
 The preview and export paths share `compute_panel_layout()`, so geometry should
-match for panel boundaries, outside-only bleed, and overlap zones. Screenshot
-validation is guarded by Tk availability in `tests/test_gui_smoke.py`.
+match for panel boundaries, outside-only bleed, and overlap zones. The Qt
+tests check image pixels, fractional dimensions, bleed ticks and panel exports.
 
 Manual visual checks should include:
 
@@ -153,21 +169,16 @@ JSON runtime logs are written under:
 %LOCALAPPDATA%\ArtboardCutter\logs\
 ```
 
-The GUI includes an `Open Logs Folder` button in the Run panel. The action
+Select **Open logs folder** in the settings menu or Activity log. The action
 creates the folder if needed and opens it with the platform file browser. If the
 platform opener fails, the GUI shows a readable error dialog.
 
-## Queue Widget Limits
+## Queue controls
 
-The queue uses `ttk.Treeview` for native row grouping, selection, scrolling, and
-editing behavior. `Treeview` cells cannot embed real native ttk checkbox widgets,
-so the Select column uses checkbox glyph/image indicators and click handling.
-
-`ttk.Treeview` also always places the hierarchy expand/collapse arrow in the
-special tree column `#0`, which is the leftmost tree column. Keeping the arrow in
-File Name means File Name must remain the first visible column. Moving Select to
-the first visible column while keeping the arrow in File Name would require a
-custom queue widget or a different UI framework.
+The Qt tree keeps a separate checked set and current row. Check group and leaf
+counts after removing pages, toggling a group, retrying failed work and
+reloading a job. Verify that **More** still exposes queue commands when the
+window is too narrow for all columns and toolbar buttons.
 
 ## Illustrator-Dependent Behavior
 

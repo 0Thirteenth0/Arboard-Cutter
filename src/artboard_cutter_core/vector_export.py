@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pymupdf as fitz
 
+from .cuts import Cuts, build_layout
 from .errors import ExportCancelled
 from .jpeg_pdf import jpeg_for_export
-from .layout import compute_panel_layout
 from .logging_config import log_event
 from .lossless_tiff_pdf import export_lossless_image_pdf, inspect_lossless_tiff
 from .output_io import OutputPlan, StagedOutputSet, build_output_paths
@@ -317,13 +317,14 @@ def _to_source(visible_rect, unrotated_rect, rotation):
     return undo_rotation * (visible_rect * undo_rotation).torect(unrotated_rect)
 
 
-def _place_pdf_panel(page, source, index, width, height, trim, rotation, left, artwork_width):
+def _place_pdf_panel(page, source, index, width, height, trim, rotation, left, artwork_width,
+                     sheet=None, artwork_height=None):
     """Place one full page under the panel clip without rounding its scale twice."""
     doc = page.parent
-    x, w, h, clip = panel_placement(page, width, height, trim, left, artwork_width)
+    x, y, w, h, clip = panel_placement(page, width, height, trim, left, artwork_width, sheet, artwork_height)
     # Use the same sub-pixel bias as direct images. A form can contain
     # inline images, so testing its resource dictionary alone is insufficient.
-    x, y, w, h = x + 1e-8, 1e-8, w - 2e-8, h - 2e-8
+    x, y, w, h = x + 1e-8, y + 1e-8, w - 2e-8, h - 2e-8
     # Let MuPDF graft the resources and determine the visible source box.
     # Its generated form Matrix rounds to five decimal places. A small
     # rounding error there scales with the size of the original artwork.
@@ -352,7 +353,7 @@ def _place_pdf_panel(page, source, index, width, height, trim, rotation, left, a
 
 def _verify_panel(
     path, name, size_pt, source, clip, log_cb, rotation=0, *,
-    trim, mark_stream: bytes | None = None, mark_opacity: int | None = None, expected_jpeg=None,
+    trim, mark_stream: bytes | None = None, mark_opacity: int | None = None, expected_jpeg=None, sheet=None,
 ) -> None:
     result = verify_pdf_output(
         path, expected_size_pt=size_pt, vector_probe=True, expected_mark_stream=mark_stream,
@@ -363,7 +364,12 @@ def _verify_panel(
         # A solid panel is valid if the entire source crop has that color.
         # The source was unrotated for placement in all modes.
         source_size = size_pt[::-1] if rotation % 180 else size_pt
-        expected = vector_probe_color(source, clip, source_size)
+        blanks = []
+        if sheet and sheet.blanks:
+            local = fitz.Rect(0, 0, sheet.outer_width, sheet.outer_height)
+            to_source = _to_source(local, clip, rotation)
+            blanks = [fitz.Rect(rect) * to_source for rect in sheet.blanks]
+        expected = vector_probe_color(source, clip, source_size, blanks=blanks)
         if expected is None or expected != result.uniform_rgb:
             raise RuntimeError(
                 f"Output verification failed for {name}: blank/uniform output does not match the source crop."
@@ -392,6 +398,7 @@ def export_artboards_vector_uniform(
     output_plan: OutputPlan | None = None,
     overlap_marks: bool = False,
     overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
+    cuts: Cuts | None = None,
 ):
     fit_mode = str(fit_mode or "stretch").strip().lower()
     if fit_mode not in {"stretch", "width", "height"}:
@@ -413,7 +420,7 @@ def export_artboards_vector_uniform(
                     base_name=base_name, outdir=outdir, fit_mode=fit_mode, overwrite=overwrite,
                     cleanup_stale=cleanup_stale, cancel_check=cancel_check, verify_outputs=verify_outputs,
                     log_cb=log_cb, output_plan=output_plan, overlap_marks=overlap_marks,
-                    overlap_mark_opacity=overlap_mark_opacity,
+                    overlap_mark_opacity=overlap_mark_opacity, cuts=cuts,
                 )
             stream = getattr(src_doc, "stream", None)
             if stream and stream[:8] == b"\x89PNG\r\n\x1a\n":
@@ -427,7 +434,7 @@ def export_artboards_vector_uniform(
         rotation = page.rotation
 
         bleed_eff = max(0.0, float(bleed_mm))
-        panel_layout, target_w_mm, overlap_mm = compute_panel_layout(widths_mm, bleed_eff, overlap_mm, overlap_mode)
+        panel_layout, target_w_mm, overlap_mm = build_layout(widths_mm, height_mm, bleed_eff, overlap_mm, overlap_mode, cuts)
         target_h_mm = height_mm + 2 * bleed_eff
         target_w_pt = mm_to_pt(target_w_mm)
         target_h_pt_requested = mm_to_pt(target_h_mm)
@@ -475,14 +482,16 @@ def export_artboards_vector_uniform(
                 x0_t = mm_to_pt(left_mm)
                 x1_t = mm_to_pt(right_mm)
                 w_t = x1_t - x0_t
-                h_t = target_h_pt
+                sheet = panel if cuts else None
+                y0_t = mm_to_pt(panel.outer_top) if cuts else 0
+                h_t = mm_to_pt(panel.outer_height) if cuts else target_h_pt
 
                 clip_src = (
                     fitz.Rect(
                         src_rect.x0 + x0_t / sx,
-                        src_rect.y0,
+                        src_rect.y0 + y0_t / sy,
                         src_rect.x0 + x1_t / sx,
-                        src_rect.y0 + target_h_pt / sy,
+                        src_rect.y0 + (y0_t + h_t) / sy,
                     )
                     * to_source
                 )
@@ -492,7 +501,7 @@ def export_artboards_vector_uniform(
                     logging.INFO,
                     "vector_compute_crop",
                     panel=idx + 1,
-                    crop_rect_mm=[left_mm, 0.0, right_mm, pt_to_mm(h_t)],
+                    crop_rect_mm=[left_mm, pt_to_mm(y0_t), right_mm, pt_to_mm(y0_t + h_t)],
                     source_clip_pt=[clip_src.x0, clip_src.y0, clip_src.x1, clip_src.y1],
                     output_size_pt=[w_t, h_t],
                     scale_factor=scale_log,
@@ -500,14 +509,17 @@ def export_artboards_vector_uniform(
 
                 out = fitz.open()
                 try:
-                    trim = finished_trim_box(w_t, h_t, bleed_eff, first=idx == 0, last=idx == len(panel_layout) - 1)
+                    trim = panel.trim if cuts else finished_trim_box(
+                        w_t, h_t, bleed_eff, first=idx == 0, last=idx == len(panel_layout) - 1,
+                    )
                     if jpeg is not None:
-                        out_page = jpeg.place(out, w_t, h_t, trim, left=x0_t, artwork_width=artwork_width)
+                        out_page = jpeg.place(out, w_t, h_t, trim, left=x0_t, artwork_width=artwork_width,
+                                              sheet=sheet, artwork_height=target_h_pt)
                     else:
                         out_page = out.new_page(width=w_t, height=h_t)
                         _place_pdf_panel(
                             out_page, working_doc, page_index, w_t, h_t, trim, rotation,
-                            x0_t, artwork_width,
+                            x0_t, artwork_width, sheet, target_h_pt,
                         )
                     marks = panel_marks(
                         panel_layout, idx, bleed_eff, enabled=overlap_marks, opacity_percent=overlap_mark_opacity,
@@ -524,7 +536,7 @@ def export_artboards_vector_uniform(
                     _verify_panel(
                         outputs.stage_paths[idx], out_name, (w_t, h_t), working_doc[page_index], clip_src, log_cb, rotation,
                         trim=trim, mark_stream=mark_stream, mark_opacity=overlap_mark_opacity,
-                        expected_jpeg=spec,
+                        expected_jpeg=spec, sheet=sheet,
                     )
 
                 if log_cb:

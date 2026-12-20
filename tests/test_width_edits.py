@@ -184,7 +184,7 @@ class WidthEditTests(QueueWindowTestCase):
 
     def test_set_rejects_negative_or_zero_width_even_if_total_is_positive(self):
         for bad in ("100 -50", "0 100", "40, -3, 50", "20 nan", "inf 20"):
-            with self.subTest(widths=bad), patch("artboard_cutter_gui_advanced.messagebox.showerror"):
+            with self.subTest(widths=bad), patch("tests.tk_reference.messagebox.showerror"):
                 self.app.widths_var.set(bad)
                 self.app.panel_count_var.set("2")
                 self.app.set_panel_count_button.invoke()
@@ -201,7 +201,7 @@ class WidthEditTests(QueueWindowTestCase):
     def test_start_never_exports_a_pending_panel_count(self):
         self.app.widths_var.set("35 65")
         self.app.panel_count_var.set("3")
-        with patch("artboard_cutter_gui_advanced.messagebox.showerror"):
+        with patch("tests.tk_reference.messagebox.showerror"):
             self.app.start_export_button.invoke()
             self.wait_for_export()
         self.assertEqual(self.profile.panel_widths, "35 65")
@@ -231,7 +231,7 @@ class WidthEditTests(QueueWindowTestCase):
         self.profile.output_status = "Error"
         self.profile.selected = False
         self.app.panel_count_var.set("4")
-        with patch("artboard_cutter_gui_advanced.messagebox.showerror"):
+        with patch("tests.tk_reference.messagebox.showerror"):
             self.app.on_retry_failed()
             self.wait_for_export()
         self.assertFalse(self.profile.selected)
@@ -250,7 +250,7 @@ class WidthEditTests(QueueWindowTestCase):
             time.sleep(0.01)
         self.app.update()
         self.assertIsNot(self.app._profiles[self.app._active_iid], self.profile)
-        with patch("artboard_cutter_gui_advanced.messagebox.showerror") as error:
+        with patch("tests.tk_reference.messagebox.showerror") as error:
             self.app.on_start()
             self.wait_for_export()
         error.assert_called_once()
@@ -273,7 +273,7 @@ class WidthEditTests(QueueWindowTestCase):
         path = self.root / "pending.artboard-job"
         save_job(path, list(self.app._profiles.values()))
         self.assertEqual([p.pending_panel_count for p in load_job(path)], ["", "4"])
-        with patch("artboard_cutter_gui_advanced.messagebox.showerror") as error:
+        with patch("tests.tk_reference.messagebox.showerror") as error:
             self.app.on_retry_failed()
             self.wait_for_export()
         error.assert_called_once()

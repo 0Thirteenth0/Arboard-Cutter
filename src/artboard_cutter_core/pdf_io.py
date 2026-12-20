@@ -499,14 +499,14 @@ def finished_trim_box(
     return left, bleed, right, height_pt - bleed
 
 
-def pdf_image_matrix(width_pt: float, height_pt: float, x_pt: float = 0, *, guard: float = 1e-8) -> str:
+def pdf_image_matrix(width_pt: float, height_pt: float, x_pt: float = 0, *, y_pt: float = 0, guard: float = 1e-8) -> str:
     """Map a full-resolution bitmap strictly inside its last device pixel.
 
     At an exact integer endpoint Poppler can allocate one extra sample and
     interpolate the whole row or column. Keep both endpoints on the inside,
     including the PDF bottom edge which maps to the last output row.
     """
-    return f"{width_pt - 2 * guard:.8f} 0 0 {height_pt - 2 * guard:.8f} {x_pt + guard:.8f} {guard:.8f} cm"
+    return f"{width_pt - 2 * guard:.8f} 0 0 {height_pt - 2 * guard:.8f} {x_pt + guard:.8f} {y_pt + guard:.8f} cm"
 
 
 def set_precise_page_boxes(page, width_pt, height_pt, trim):
@@ -535,7 +535,7 @@ def set_precise_page_boxes(page, width_pt, height_pt, trim):
     return stored_size()
 
 
-def panel_placement(page, width, height, trim, left, artwork_width):
+def panel_placement(page, width, height, trim, left, artwork_width, sheet=None, artwork_height=None):
     """Return the fitted artwork coordinates and any partial-panel clip."""
     if left >= artwork_width:
         raise ValueError("Panel lies outside the fitted artwork.")
@@ -545,7 +545,13 @@ def panel_placement(page, width, height, trim, left, artwork_width):
     clip = ""
     if margin > 1e-8:
         clip = f"{margin * scale:.8f} 0 {(width - 2 * margin) * scale:.8f} {h:.8f} re W n\n"
-    return (margin - left) * scale, artwork_width * scale, h, clip
+    y = 0
+    if sheet is not None:
+        sy = h / height
+        y = (mm_to_pt(sheet.outer_bottom) - artwork_height) * sy
+        h = artwork_height * sy
+        clip += sheet.pdf_clip()
+    return (margin - left) * scale, y, artwork_width * scale, h, clip
 
 
 def force_page_boxes(page: fitz.Page, trim=None) -> None:
@@ -554,7 +560,7 @@ def force_page_boxes(page: fitz.Page, trim=None) -> None:
     page.set_mediabox(r)
     page.set_cropbox(r)
     page.set_bleedbox(r)
-    # The top and bottom insets are symmetric. Write PDF coordinates directly
+    # Write the insets directly in bottom-up PDF coordinates
     # so set_trimbox does not subtract two large floats to recover a tiny
     # inset on tall sheets. Align internal seams with the rounded page edge.
     box = fitz.Rect(trim) & r if trim is not None else r

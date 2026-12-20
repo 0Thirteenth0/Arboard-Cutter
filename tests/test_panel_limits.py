@@ -60,7 +60,7 @@ class PanelLimitTests(unittest.TestCase):
 
 class PanelEditorTests(unittest.TestCase):
     def setUp(self):
-        from artboard_cutter_gui_advanced import App
+        from tests.tk_reference import App
 
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, LOCALAPPDATA=temp))
@@ -78,7 +78,7 @@ class PanelEditorTests(unittest.TestCase):
 
     def test_typed_count_above_limit_leaves_layout_intact(self):
         self.app.panel_count_var.set("1000")
-        with patch("artboard_cutter_gui_advanced.messagebox.showerror"):
+        with patch("tests.tk_reference.messagebox.showerror"):
             self.app.on_set_panel_count()
         self.assertEqual(self.app.widths_var.get(), "1000")
 

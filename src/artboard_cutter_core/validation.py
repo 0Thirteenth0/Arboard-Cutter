@@ -48,6 +48,7 @@ def validate_export_values(
     export_mode: str | None = None,
     preserve_vectors: bool | None = None,
     color_mode: str = "RGB",
+    vertical: bool = True,
 ) -> ValidatedExportValues:
     validate_output_name(output_name)
     check_panel_limit(len(widths_mm))
@@ -81,7 +82,7 @@ def validate_export_values(
         raise ValueError("Overlap must be 0 or greater.")
     if not finite_target_size(widths, height, bleed):
         raise ValueError("Artwork dimensions including bleed must be finite and large enough to represent.")
-    if len(widths) > 1 and overlap >= min(widths):
+    if vertical and len(widths) > 1 and overlap >= min(widths):
         raise ValueError(
             f"Overlap ({overlap:g} mm) must be smaller than the narrowest panel ({min(widths):g} mm)."
         )

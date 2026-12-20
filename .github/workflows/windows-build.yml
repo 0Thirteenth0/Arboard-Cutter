@@ -27,7 +27,7 @@ jobs:
 
       - name: Compile and test
         run: |
-          python -m compileall -q artboard_cutter.py artboard_cutter_gui_advanced.py src tests tools packaging_hooks
+          python -m compileall -q artboard_cutter.py artboard_cutter_gui_advanced.py src tests tools
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -56,7 +56,7 @@ jobs:
           & $compiler .\installer\ArtboardCutter.iss
           if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
           Copy-Item -LiteralPath .\dist\ArtboardCutter.exe -Destination .\release
-          Compress-Archive -LiteralPath LICENSE,NOTICE,THIRD_PARTY_NOTICES.md,build\licenses `
+          Compress-Archive -LiteralPath LICENSE,NOTICE,THIRD_PARTY_NOTICES.md,build\qt\licenses `
             -DestinationPath ".\release\ArtboardCutter-$version-Licenses.zip"
           & .\tools\test_installer.ps1 -PackageDirectory "$PWD\release"
 

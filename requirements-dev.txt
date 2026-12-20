@@ -1,2 +1,4 @@
 -r requirements.txt
 PyInstaller==6.22.0
+# Historical GUI for the v1.4.0 differential tests and benchmark only.
+tkinterdnd2==0.6.2

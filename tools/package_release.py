@@ -35,11 +35,19 @@ def source_inputs(root: Path) -> list[str]:
         "assets/artboard_cutter.ico", "assets/artboard_cutter_icon.png", "tests/helpers.py",
         "tools/build_release.ps1", "tools/test_installer.ps1", "tools/collect_licenses.py", "tools/generate_version_metadata.py",
         "tools/generate_icon.py", "tools/package_release.py", "docs/releasing.md", "docs/testing.md",
+        "tests/tk_reference.py", "tests/tk_style.py", "tests/qt_case.py",
+        "tools/benchmark_ui.py", "tools/compare_outputs.py", "tools/ui_reference.py",
+        "docs/examples/Harbor.pdf", "docs/qt-migration.md", "docs/screenshots/studio-qt.png",
+        "docs/screenshots/manual-qt.png", "docs/screenshots/led-qt.png", "docs/screenshots/output-qt.png",
+        "assets/brand/wave.svg", "assets/brand/fold.svg", "assets/brand/cut.svg",
+        "docs/benchmarks/queue-100.json", "docs/benchmarks/queue-1000.json", "docs/benchmarks/export-100.json",
+        "docs/benchmarks/export-1000.json",
+        "assets/licenses/gpl-3.0.txt", "assets/licenses/lgpl-3.0.txt",
         "docs/guide.md", "docs/update-manifest.example.json", "docs/screenshots/print-1.3.png",
         "docs/screenshots/studio-1.4.png", "docs/screenshots/overlap-1.4.png",
         "docs/screenshots/harbor-1.png", "docs/screenshots/harbor-2.png", "docs/screenshots/harbor-3.png",
     }
-    for pattern in ("src/**/*.py", "packaging_hooks/**/*.py", "tests/test_*.py", "assets/icons/icon_*.png",
+    for pattern in ("src/**/*.py", "tests/test_*.py", "assets/icons/icon_*.png",
                     "docs/releases/v*.md"):
         names.update(p.relative_to(root).as_posix() for p in root.glob(pattern))
     for name in names:
@@ -95,7 +103,7 @@ def assemble(snapshot: Path, upstream: Path, target: Path) -> None:
         raise FileExistsError(f"Choose a new release folder: {target}")
     check_snapshot(ROOT, snapshot)
     verify_upstream(upstream)
-    licenses = ROOT / "build/licenses"
+    licenses = ROOT / "build/qt/licenses"
     if not (licenses / "manifest.json").is_file():
         raise ValueError("Collect third-party notices before packaging.")
     target.parent.mkdir(parents=True, exist_ok=True)

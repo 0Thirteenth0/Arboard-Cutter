@@ -1,0 +1,375 @@
+"""Import scheduling and active-page lifetime for the Qt workspace."""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from threading import Event
+
+from PySide6.QtWidgets import QFileDialog, QInputDialog
+
+from src.artboard_cutter_core.errors import error_message
+from src.artboard_cutter_core.illustrator_integration import (
+    get_illustrator_artboard_names,
+)
+from src.artboard_cutter_core.jobs import is_job_file_path
+from src.artboard_cutter_core.profiles import (
+    ArtworkProfile,
+    create_artwork_profiles,
+    make_unique_output_names,
+    sanitize_output_name,
+)
+from src.artboard_cutter_core.source_state import SourcePage
+
+from .backend import SAMPLE_PATH, load_document, sample_source
+from .canvas import preview_image
+from .editor import History, measurements
+from .render_process import large_source
+from .session import defaults
+
+EXTENSIONS = {".pdf", ".ai", ".tif", ".tiff", ".jpg", ".jpeg", ".png"}
+
+
+class ArtworkActions:
+    def setup_library(self):
+        self.profiles = self.tree.profiles
+        self.active = self.profile = None
+        self.history, self.invalid_totals, self.names_pending = {}, {}, {}
+        self.list_mode = False
+        self.import_epoch = 0
+        self.imports, self.deferred_imports = deque(), []
+        self.import_active = False
+        self.current_preview = self.next_preview = self.deferred_preview = None
+        self.tree.activatedRow.connect(self.switch)
+        self.tree.edits.connect(self.queue_edited)
+        self.tree.renameRequested.connect(self.rename)
+        self.tree.namesRequested.connect(self.fetch_names)
+
+    def open_file(self):
+        if self.busy:
+            return
+        files, _ = QFileDialog.getOpenFileNames(
+            self, "Add artwork", self.session.settings.last_input_path,
+            "Artwork (*.pdf *.ai *.tif *.tiff *.jpg *.jpeg *.png);;All files (*.*)",
+        )
+        if files:
+            self.add_files(files)
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if not self.busy and urls and all(url.isLocalFile() for url in urls):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        if self.busy:
+            return
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        if len(paths) == 1 and is_job_file_path(paths[0]):
+            self.load_job_path(paths[0])
+        elif paths:
+            self.add_files(paths)
+        event.acceptProposedAction()
+
+    def add_files(self, paths, *, sample=False):
+        if self.busy:
+            return
+        values = defaults(self.profile or self.session.settings)
+        for name in paths:
+            path = Path(name).expanduser().absolute()
+            use_sample = sample and path == SAMPLE_PATH
+            if use_sample:
+                try:
+                    path = sample_source()
+                except (OSError, ValueError) as exc:
+                    self.warn("Could not open sample", str(exc))
+                    continue
+            if path.suffix.lower() not in EXTENSIONS:
+                self.log(f"[WARN] Unsupported artwork: {path}")
+                self._status(f"Unsupported file: {path.name}", warning=True, temporary=True)
+                continue
+            if path in self.tree.groups:
+                self.tree.select_key(self.tree.children(self.tree.groups[path])[0])
+                continue
+            if path not in self.pending:
+                self.pending.add(path)
+                self.imports.append((self.import_epoch, path, values, use_sample))
+        self.drawer.update_count()
+        self._import_next()
+
+    def _import_next(self):
+        if self.import_active or not self.imports or self.busy:
+            return
+        epoch, path, values, sample = self.imports.popleft()
+        self.import_active = True
+        self._status(f"Reading {path.name}   ·   {len(self.pending)} remaining")
+        self._enable()
+
+        def read():
+            actual = path.resolve(strict=True)
+            if sample:
+                return [load_document(actual, sample_layout=True).profile]
+            if large_source(actual):
+                return self.workers.renderer.call("import", actual, values)
+            return create_artwork_profiles(actual, **values)
+
+        def finished(profiles, error):
+            self.import_active = False
+            if epoch == self.import_epoch:
+                result = path, values, profiles, error
+                if self._exporting or self.job_busy:
+                    self.deferred_imports.append(result)
+                elif not self._closing or self._keep_snapshot:
+                    self._add_import(*result)
+            self._import_next()
+
+        self.workers.start(read, finished)
+
+    def _add_import(self, path, values, profiles, error):
+        self.pending.discard(path)
+        if error:
+            self.log(f"[WARN] Cannot probe {path}: {error_message(error)}")
+            failed = ArtworkProfile(file_path=str(path), output_name=sanitize_output_name(path.stem, "Artwork"),
+                                    output_status="Probe failed", validation_state="error",
+                                    raster_export_format=values["export_format"], **values)
+            failed.apply_export_mode_rules()
+            profiles = [failed]
+        added = self.tree.append(profiles)
+        if added:
+            self.log("\n".join(f"[INFO] {p.file_name}    {p.original_size_label()}" for p in profiles))
+            if not self._closing:
+                if not self.active or not self.pending:
+                    self.tree.select_key(added[0])
+                self.drawer.auto_open()
+            self._enable()
+        if not self.pending and self.save_after_imports and not self._closing:
+            self.save_after_imports = False
+            self.save_job_dialog()
+
+    def flush_imports(self):
+        results, self.deferred_imports = self.deferred_imports, []
+        for args in results:
+            self._add_import(*args)
+        self._import_next()
+
+    def queue_edited(self):
+        self.drawer.update_count()
+        if self.active in self.profiles:
+            self._title()
+            if not self.pending:
+                self._restore_status()
+        self.schedule_recovery()
+        self._enable()
+
+    def clear(self):
+        if not self.busy and self.confirm("Clear queue?", "Remove all artwork and pending imports from the queue?"):
+            self.replace_queue([])
+
+    def replace_queue(self, profiles):
+        self.import_epoch += 1
+        self.pending.clear()
+        self.imports.clear()
+        self.deferred_imports.clear()
+        self.names_pending.clear()
+        self.save_after_imports = False
+        self._clear_active()
+        self.history.clear()
+        self.invalid_totals.clear()
+        self.tree.reset_queue()
+        if profiles:
+            added = self.tree.append(profiles)
+            self.tree.select_key(added[0])
+            self.drawer.auto_open()
+        else:
+            self.workers.release_renderer()
+        self._enable()
+
+    def _clear_active(self):
+        self._cancel_preview()
+        self.active = self.profile = None
+        self._valid = False
+        self.canvas.clear_image("")
+        self.name.set_value("Artwork preview")
+        self.dimensions.set_value("")
+        self.navigation.hide()
+        self._restore_status()
+
+    def remove_selected(self):
+        if self.busy:
+            return
+        keys = self.tree.selected_keys()
+        if not keys:
+            return
+        order = list(self.profiles)
+        next_index = order.index(keys[0])
+        if self.active in keys:
+            self._clear_active()
+        self.tree.remove(keys)
+        for key in keys:
+            self.history.pop(key, None)
+            self.invalid_totals.pop(key, None)
+        if self.profiles:
+            target = self.active or list(self.profiles)[min(next_index, len(self.profiles)-1)]
+            self.tree.select_key(target)
+            self.switch(target)
+            self._title()
+        elif not self.pending:
+            self.workers.release_renderer()
+        self._enable()
+
+    def rename(self, key):
+        if self.busy or key not in self.profiles:
+            return
+        name = self.profiles[key].file_name
+        while not self.busy and key in self.profiles:
+            name, accepted = QInputDialog.getText(
+                self, "Rename artwork", "Output filename without extension", text=name)
+            if not accepted:
+                return
+            try:
+                self.tree.rename(key, name)
+                return
+            except ValueError as exc:
+                self.warn("Invalid output name", str(exc))
+
+    def fetch_names(self, key=None):
+        if self.busy:
+            return
+        key = key or self.active
+        if not key:
+            return
+        path = Path(self.profiles[key].file_path)
+        if path.suffix.lower() != ".ai":
+            self._status("Illustrator names are available for AI files.", temporary=True)
+            return
+        requested = {k: self.profiles[k].file_name for k in self.tree.siblings(key)}
+        self.names_pending[path] = requested
+        self._status(f"Reading names from Illustrator for {path.name}…")
+
+        def finished(names, error):
+            if self.names_pending.get(path) is not requested:
+                return
+            self.names_pending.pop(path)
+            if self.busy or path not in self.tree.groups:
+                return
+            if not names:
+                self.warn("Artboard names unavailable",
+                          "Open Illustrator and close any prompts, then try again. Current names have been kept.")
+                return
+            editable, reserved, candidates = [], [], []
+            for child in self.tree.children(self.tree.groups[path]):
+                p = self.profiles[child]
+                if p.file_name != requested.get(child):
+                    reserved.append(p.file_name)
+                    continue
+                i = p.source_page_index
+                fallback = f"{path.stem}{i+1}" if p.source_page_count > 1 else path.stem
+                candidates.append(sanitize_output_name(names[i] if i < len(names) else fallback, fallback))
+                editable.append(child)
+            unique = make_unique_output_names(reserved + candidates)[len(reserved):]
+            for child, name in zip(editable, unique, strict=True):
+                self.tree.rename(child, name)
+            self._status(f"Read Illustrator names for {path.name}.", temporary=True)
+
+        operation = partial(get_illustrator_artboard_names, path, timeout_seconds=20, require_running=True)
+        self.workers.start(operation, finished)
+
+    def change_page(self, delta):
+        if self.active:
+            keys = self.tree.siblings(self.active)
+            index = keys.index(self.active) + delta
+            if 0 <= index < len(keys):
+                self.tree.select_key(keys[index])
+
+    def _title(self):
+        p = self.profile
+        self.name.set_value(p.file_name if p.file_name != Path(p.file_path).stem else p.source_file_name)
+        keys = self.tree.siblings(self.active)
+        self.navigation.setVisible(p.source_page_count > 1)
+        self.page_label.setText(f"{p.source_page_index+1} / {p.source_page_count}")
+        self.previous.setEnabled(len(keys) > 1 and keys[0] != self.active)
+        self.next.setEnabled(len(keys) > 1 and keys[-1] != self.active)
+
+    def set_document(self, doc):
+        """Open a pre-rendered proof in the actual queue, e.g. for packaged diagnostics."""
+        self.replace_queue([])
+        key, = self.tree.append([replace(doc.profile)])
+        self.active, self.profile = key, self.profiles[key]
+        self.history[key] = History(measurements(self.profile))
+        self.tree.select_key(key)
+        self._title()
+        self.canvas.set_image(preview_image(doc.image))
+        self._sync()
+
+    def switch(self, key):
+        if self._closing or self.active == key or key not in self.profiles:
+            return
+        self._commit()
+        self.active, self.profile = key, self.profiles[key]
+        self.history.setdefault(key, History(measurements(self.profile)))
+        self._title()
+        self.preview(key)
+        self._sync()
+
+    def _cancel_preview(self):
+        if self.current_preview:
+            self.current_preview.set()
+        self.next_preview = self.deferred_preview = None
+
+    def preview(self, key):
+        # At most one render in flight and one latest request. No per-row pixmap cache.
+        self._cancel_preview()
+        self.canvas.clear_image("Rendering preview…")
+        self.next_preview = key
+        self._start_preview()
+
+    def _start_preview(self):
+        if self._closing or self.current_preview or not self.next_preview:
+            return
+        key, self.next_preview = self.next_preview, None
+        p = self.profiles[key]
+        cancel = self.current_preview = Event()
+        path, index = Path(p.file_path), p.source_page_index
+
+        def read():
+            if large_source(path):
+                doc = self.workers.renderer.call("preview", path, index, cancelled=cancel.is_set)
+            else:
+                doc = load_document(path, index, preview_only=True, cancelled=cancel.is_set)
+            if cancel.is_set():
+                return None
+            source = doc.profile
+            return preview_image(doc.image), SourcePage(
+                source.source_revision, source.original_width_mm, source.original_height_mm, source.source_page_count)
+
+        def finished(result, error):
+            self.current_preview = None
+            if not self._closing and not cancel.is_set() and key == self.active:
+                if error:
+                    self.canvas.message = "Preview unavailable · See Activity log"
+                    self.canvas.update()
+                    self.log(f"[WARN] Cannot render {p.file_path}: {error_message(error)}")
+                else:
+                    image, page = result
+                    self.canvas.set_image(image)
+                    if self._exporting:
+                        self.deferred_preview = key, page
+                    else:
+                        self.accept_preview(key, page)
+            self._start_preview()
+        self.workers.start(read, finished)
+
+    def accept_preview(self, key, page):
+        if key != self.active or key not in self.profiles:
+            return
+        p = self.profile
+        before = p.source_revision
+        changed = p.refresh_source(page)
+        restored = p.validation_state == "missing"
+        if restored:
+            p.validation_state = "pending"
+        if restored or changed or before != p.source_revision:
+            self._title()
+            self.tree.refresh(key)
+            self.schedule_recovery()
+            self._refresh()

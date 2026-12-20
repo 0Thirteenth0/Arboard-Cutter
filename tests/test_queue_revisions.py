@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageCms
 
-import artboard_cutter_gui_advanced as gui
+import tests.tk_reference as gui
 from src.artboard_cutter_core import source_state
 from src.artboard_cutter_core.errors import ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file

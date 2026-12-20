@@ -13,8 +13,8 @@ from typing import BinaryIO
 import numpy as np
 import tifffile
 
+from .cuts import Cuts, build_layout
 from .errors import ExportCancelled
-from .layout import compute_panel_layout
 from .lossless_png import read_lossless_png
 from .output_io import OutputPlan, StagedOutputSet, build_output_paths
 from .overlap_marks import (
@@ -112,11 +112,16 @@ class _PdfImageWriter:
         trim: tuple[float, float, float, float] | None,
         margin_pt: float = 0.0,
         marks: OverlapMarks | None = None,
+        pixel_y0: int = 0,
+        image_y_pt: float = 0,
+        image_height_pt: float | None = None,
+        shape_clip: str = "",
     ):
         self._file = file
         self._offsets: dict[int, int] = {}
         self.image = image
         self._compressed_icc = compressed_icc
+        self.pixel_y0 = pixel_y0
         self.pixel_x0 = pixel_x0
         self.pixel_x1 = pixel_x0 + image.width
 
@@ -174,7 +179,9 @@ class _PdfImageWriter:
         clip = ""
         if margin_pt > 1e-8:
             clip = f"{margin_pt:.8f} 0 {page_width_pt - 2 * margin_pt:.8f} {page_height_pt:.8f} re W n\n"
-        matrix = pdf_image_matrix(image_width_pt - 1e-8, page_height_pt, image_x_pt)
+        clip += shape_clip
+        height = page_height_pt if image_height_pt is None else image_height_pt - 1e-8
+        matrix = pdf_image_matrix(image_width_pt - 1e-8, height, image_x_pt, y_pt=image_y_pt)
         self._content = f"q\n{clip}{matrix}\n/Im0 Do\nQ\n".encode("ascii") + commands
         self.image = replace(image, placement=self._content)
 
@@ -202,8 +209,12 @@ class _PdfImageWriter:
         self._file.write(body)
         self._file.write(b"\nendobj\n")
 
-    def write(self, rows: np.ndarray, pool: ThreadPoolExecutor | None, replay: bool) -> None:
-        panel = rows[:, self.pixel_x0 : self.pixel_x1, :]
+    def write(self, rows: np.ndarray, pool: ThreadPoolExecutor | None, replay: bool, row0: int) -> None:
+        start = max(0, self.pixel_y0 - row0)
+        stop = min(len(rows), self.pixel_y0 + self.image.height - row0)
+        if start >= stop:
+            return
+        panel = rows[start:stop, self.pixel_x0 : self.pixel_x1, :]
         if not self._mask:
             self._color.write(panel)
             return
@@ -376,6 +387,7 @@ def export_lossless_image_pdf(
     output_plan: OutputPlan | None = None,
     overlap_marks: bool = False,
     overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
+    cuts: Cuts | None = None,
 ) -> list[Path]:
     """Split TIFF or PNG pixels into PDF panels without resampling or color conversion."""
 
@@ -387,7 +399,7 @@ def export_lossless_image_pdf(
     fit_mode = str(fit_mode or "stretch").strip().lower()
     if fit_mode not in {"stretch", "width", "height"}:
         raise ValueError(f"Unsupported PDF Preserve fit mode: {fit_mode}")
-    panel_layout, target_width_mm, _ = compute_panel_layout(widths_mm, bleed_mm, overlap_mm, overlap_mode)
+    panel_layout, target_width_mm, _ = build_layout(widths_mm, height_mm, bleed_mm, overlap_mm, overlap_mode, cuts)
     target_width_pt = mm_to_pt(target_width_mm)
     target_height_pt = mm_to_pt(height_mm + 2 * bleed_mm)
     final_paths = build_output_paths(outdir, base_name, len(panel_layout), "pdf", preserve_vectors=True)
@@ -432,13 +444,18 @@ def export_lossless_image_pdf(
                     )
 
                 x_scale = artwork_width_pt / width
+                y_scale = target_height_pt / layout.height
                 for panel, stage_path in zip(panel_layout, outputs.stage_paths, strict=True):
                     check_cancelled()
                     panel_x0_pt = mm_to_pt(panel.outer_left)
                     panel_x1_pt = mm_to_pt(panel.outer_right)
                     pixel_x0 = max(0, math.floor(_pixel_edge(panel_x0_pt / artwork_width_pt * width)))
                     pixel_x1 = min(width, math.ceil(_pixel_edge(panel_x1_pt / artwork_width_pt * width)))
-                    if pixel_x0 >= pixel_x1:
+                    y0 = mm_to_pt(panel.outer_top) if cuts else 0
+                    y1 = mm_to_pt(panel.outer_bottom) if cuts else target_height_pt
+                    pixel_y0 = max(0, math.floor(_pixel_edge(y0 / y_scale)))
+                    pixel_y1 = min(layout.height, math.ceil(_pixel_edge(y1 / y_scale)))
+                    if pixel_x0 >= pixel_x1 or pixel_y0 >= pixel_y1:
                         raise ValueError(f"Panel {panel.index} lies outside the fitted {source_type} artwork.")
                     # As in vector placement, center a partial height-fit crop
                     # when the right edge extends past the source.
@@ -452,12 +469,16 @@ def export_lossless_image_pdf(
                             files.enter_context(stage_path.open("wb")),
                             spool=spool,
                             cache_bytes=cache_bytes,
-                            image=replace(layout, width=pixel_x1 - pixel_x0),
+                            image=replace(layout, width=pixel_x1 - pixel_x0, height=pixel_y1 - pixel_y0),
                             compressed_icc=compressed_icc,
                             pixel_x0=pixel_x0,
                             page_width_pt=panel_x1_pt - panel_x0_pt,
-                            page_height_pt=target_height_pt,
-                            trim=finished_trim_box(
+                            page_height_pt=y1 - y0,
+                            pixel_y0=pixel_y0,
+                            image_y_pt=y1 - pixel_y1 * y_scale if cuts else 0,
+                            image_height_pt=(pixel_y1 - pixel_y0) * y_scale if cuts else None,
+                            shape_clip=panel.pdf_clip() if cuts else "",
+                            trim=panel.trim if cuts else finished_trim_box(
                                 panel_x1_pt - panel_x0_pt, target_height_pt, bleed_mm,
                                 first=panel.index == 1, last=panel.index == len(panel_layout),
                             ),
@@ -474,12 +495,12 @@ def export_lossless_image_pdf(
                     pool = files.enter_context(ThreadPoolExecutor(max_workers=2, thread_name_prefix="tiff-pdf"))
                 active = writers
                 for replay in (False, True):
-                    for _, rows in blocks():
+                    for row0, rows in blocks():
                         check_cancelled()
                         if bits == 16:
                             rows = rows.astype(">u2", casting="equiv", copy=False)
                         for writer in active:
-                            writer.write(rows, pool, replay)
+                            writer.write(rows, pool, replay, row0)
                         del rows
                     check_cancelled()
                     active = [writer for writer in active if writer.finish_streams(replay)]
@@ -495,7 +516,8 @@ def export_lossless_image_pdf(
                     outputs.snapshot_for_verification(path, cancel_check=cancel_check)
                     verify_pdf_output(
                         path,
-                        expected_size_pt=(mm_to_pt(panel.outer_width), target_height_pt),
+                        expected_size_pt=(mm_to_pt(panel.outer_width),
+                                          mm_to_pt(panel.outer_height) if cuts else target_height_pt),
                         expected_image=writer.image,
                         expected_trim_pt=writer.trim,
                         expected_mark_opacity=writer.mark_opacity,

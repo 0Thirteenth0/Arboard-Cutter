@@ -1,0 +1,98 @@
+{
+  "reference": "92397d343c31265800a18f22df665187a1e260c9",
+  "orders": [
+    [
+      "tk",
+      "qt"
+    ],
+    [
+      "qt",
+      "tk"
+    ]
+  ],
+  "tk": {
+    "jobs": 1000,
+    "median_export_seconds": 43.615,
+    "runs": [
+      {
+        "jobs": 1000,
+        "export_seconds": 43.949,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 3.514,
+        "after_approval_seconds": 40.435,
+        "event_loop": {
+          "intervals": 10842,
+          "p95_ms": 10.16,
+          "max_ms": 3659.0,
+          "over_50_ms": 1
+        }
+      },
+      {
+        "jobs": 1000,
+        "export_seconds": 43.281,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 3.596,
+        "after_approval_seconds": 39.685,
+        "event_loop": {
+          "intervals": 10612,
+          "p95_ms": 10.44,
+          "max_ms": 3743.32,
+          "over_50_ms": 3
+        }
+      }
+    ]
+  },
+  "qt": {
+    "jobs": 1000,
+    "median_export_seconds": 34.5285,
+    "runs": [
+      {
+        "jobs": 1000,
+        "export_seconds": 34.844,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 3.819,
+        "after_approval_seconds": 31.026,
+        "event_loop": {
+          "intervals": 11976,
+          "p95_ms": 4.69,
+          "max_ms": 27.06,
+          "over_50_ms": 0
+        }
+      },
+      {
+        "jobs": 1000,
+        "export_seconds": 34.213,
+        "prompts": [
+          "Non-uniform artwork stretch",
+          "Export preflight"
+        ],
+        "before_approval_seconds": 3.733,
+        "after_approval_seconds": 30.48,
+        "event_loop": {
+          "intervals": 11842,
+          "p95_ms": 4.62,
+          "max_ms": 23.17,
+          "over_50_ms": 0
+        }
+      }
+    ]
+  },
+  "matching": {
+    "panels": 3000,
+    "identical_files": 2100,
+    "pdf_id_only": 900,
+    "mupdf": 1800,
+    "poppler": 1800,
+    "jpg": 600,
+    "tif": 600
+  }
+}

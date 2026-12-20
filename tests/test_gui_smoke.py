@@ -20,7 +20,7 @@ class GuiSmokeTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, LOCALAPPDATA=data))
 
     def _make_app_or_skip(self, **kwargs):
-        from artboard_cutter_gui_advanced import App
+        from tests.tk_reference import App
 
         try:
             app = App(**kwargs)
@@ -74,7 +74,7 @@ class GuiSmokeTests(unittest.TestCase):
             )
 
             with patch(
-                "artboard_cutter_gui_advanced.default_recovery_job_path",
+                "tests.tk_reference.default_recovery_job_path",
                 return_value=root / "recovery.artboard-job.json",
             ):
                 app = self._make_app_or_skip(startup_job=job)
@@ -173,7 +173,7 @@ class GuiSmokeTests(unittest.TestCase):
             with patch.object(app, "_load_preview_image"):
                 app._load_profile_into_settings(iid)
             self.assertIn("X 110.0% / Y 120.0% - ASPECT STRETCH", app.preview_var.get())
-            with patch("artboard_cutter_gui_advanced.messagebox.askyesno", return_value=False) as confirm:
+            with patch("tests.tk_reference.messagebox.askyesno", return_value=False) as confirm:
                 app.on_start()
                 self.assertEqual(confirm.call_args.args[0], "Non-uniform artwork stretch")
                 self.assertIn("X 110.0% / Y 120.0%", confirm.call_args.args[1])
@@ -296,7 +296,7 @@ class GuiSmokeTests(unittest.TestCase):
                 app._load_profile_into_settings(iid)
                 app.outdir_var.set(str(output_dir))
 
-                with patch("artboard_cutter_gui_advanced.messagebox.askyesno", return_value=True):
+                with patch("tests.tk_reference.messagebox.askyesno", return_value=True):
                     app.on_start()
                     deadline = time.monotonic() + 15
                     while app._export_running and time.monotonic() < deadline:

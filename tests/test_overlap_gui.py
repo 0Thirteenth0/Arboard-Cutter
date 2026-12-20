@@ -106,7 +106,7 @@ class OverlapGuiTests(QueueWindowTestCase):
         app = self.artwork()
         app.overlap_marks_toggle.invoke()
         app.overlap_mark_opacity_var.set("14")
-        with patch("artboard_cutter_gui_advanced.simpledialog.askstring", return_value="Mounting"):
+        with patch("tests.tk_reference.simpledialog.askstring", return_value="Mounting"):
             app.on_save_preset()
         app.overlap_mark_opacity_var.set("78")
         app.overlap_marks_toggle.invoke()

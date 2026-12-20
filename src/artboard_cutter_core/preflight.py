@@ -6,10 +6,17 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
-from .layout import compute_panel_layout
-from .overlap_marks import raster_mark_ranges
+from .cuts import Cuts, build_layout
+from .overlap_marks import cut_ticks, panel_marks, raster_mark_ranges
 from .pdf_io import check_pdf_sheet_size
-from .raster_export import MAX_JPEG_DIMENSION, choose_safe_raster_dpi, panel_pixel_grids
+from .raster_export import (
+    MAX_JPEG_DIMENSION,
+    check_cut_grid,
+    choose_safe_raster_dpi,
+    cut_boxes,
+    lost_cut_joins,
+    panel_pixel_grids,
+)
 from .units import mm_to_pt
 from .verification import PdfImageSpec
 
@@ -95,23 +102,28 @@ def estimate_export_job(
     icc_size_bytes: int = 0,
     tiff_image: PdfImageSpec | None = None,
     overlap_marks: bool = False,
+    cuts: Cuts | None = None,
 ) -> ExportEstimate:
-    layout, full_width, _ = compute_panel_layout(widths_mm, bleed_mm, overlap_mm, overlap_mode)
+    layout, full_width, _ = build_layout(widths_mm, height_mm, bleed_mm, overlap_mm, overlap_mode, cuts)
+    full_height = height_mm + 2 * bleed_mm
+    heights = [p.outer_height if cuts else full_height for p in layout]
     if preserve_vectors:
-        for panel in layout:
-            check_pdf_sheet_size(mm_to_pt(panel.outer_width), mm_to_pt(height_mm + 2 * bleed_mm))
+        for panel, height in zip(layout, heights):
+            check_pdf_sheet_size(mm_to_pt(panel.outer_width), mm_to_pt(height))
     free = None
     warnings = []
     marks_active = overlap_marks and len(layout) > 1 and bleed_mm > 0 and overlap_mm > 0
     if overlap_marks and not marks_active:
         warnings.append("Overlap marks will be skipped. Set bleed and overlap on a job with at least two panels.")
+    if marks_active and cuts and not any(next(cut_ticks(p, bleed_mm), None) for p in layout):
+        warnings.append("Overlap marks skipped. No joins reach the outside bleed.")
     if output_root is not None:
         try:
             free = shutil.disk_usage(output_root).free
         except OSError as exc:
             warnings.append(f"Could not check available disk space for {output_root}: {exc}")
     if preserve_vectors:
-        if layout and round(max(height_mm + 2 * bleed_mm, *(p.outer_width for p in layout)), 8) > 5080:
+        if layout and round(max(*heights, *(p.outer_width for p in layout)), 8) > 5080:
             warnings.append(
                 "A panel exceeds 5,080 mm including bleed or overlap. Some printers limit PDF page size. "
                 "Split wide artwork into more panels or confirm the full size with your printer."
@@ -131,7 +143,9 @@ def estimate_export_job(
             panel_pixels = [
                 (math.ceil(p.outer_right / full_width * tiff_image.width)
                  - math.floor(p.outer_left / full_width * tiff_image.width))
-                * tiff_image.height for p in layout
+                * (math.ceil(p.outer_bottom / full_height * tiff_image.height)
+                   - math.floor(p.outer_top / full_height * tiff_image.height) if cuts else tiff_image.height)
+                for p in layout
             ]
             copies = 2 if tiff_image.needs_straight_copy else 1
             output = sum(panel_pixels) * channels * sample_bytes * copies
@@ -147,8 +161,7 @@ def estimate_export_job(
         return ExportEstimate(len(layout), None, None, 0, 0, disk, False, False, free, tuple(warnings))
 
     requested = int(dpi or 0)
-    height_pt = mm_to_pt(height_mm + 2 * bleed_mm)
-    sizes = [(mm_to_pt(panel.outer_width), height_pt) for panel in layout]
+    sizes = [(mm_to_pt(panel.outer_width), mm_to_pt(height)) for panel, height in zip(layout, heights)]
     fmt = export_format.lower()
     streaming = fmt in {"tif", "tiff"}
     pixel_layout = layout if fmt != "pdf" else None
@@ -161,7 +174,18 @@ def estimate_export_job(
     components = 4 if str(color_mode).upper() == "CMYK" else 3
     grids = panel_pixel_grids(sizes, effective, pixel_layout)
     width_note = ""
-    if pixel_layout and len(grids) > 1 and effective > 0:
+    if cuts and pixel_layout:
+        check_cut_grid(layout, grids, effective)
+        if overlap_mm > 0 and any(next(lost_cut_joins(p, effective), None) for p in layout):
+            warnings.append("Some joins have no overlap after pixel rounding. Increase the overlap or DPI.")
+        for i, (panel, grid) in enumerate(zip(layout, grids)):
+            marks = panel_marks(layout, i, bleed_mm, enabled=marks_active)
+            if marks:
+                boxes = cut_boxes(panel, grid, effective, marks, jpeg=fmt in ("jpg", "jpeg"))
+                if len(boxes) - len(panel.blanks) < len(marks.segments)*2:
+                    warnings.append("Some overlap marks will be skipped. Increase bleed or DPI to protect the trim.")
+                    break
+    if pixel_layout and len(grids) > 1 and effective > 0 and not cuts:
         extra = sum(grid.left == grid.right for grid in grids)
         actual = (grids[-1].right + extra) * 25.4 / effective
         error = actual - full_width
@@ -171,7 +195,7 @@ def estimate_export_job(
             warnings.append("Some panels are narrower than one pixel. Increase DPI to preserve their size.")
         if overlap_mm > 0 and any(a.right <= b.left for a, b in pairwise(grids)):
             warnings.append("Some joins have no overlap after pixel rounding. Increase the overlap or DPI.")
-    if marks_active and fmt != "pdf" and not raster_mark_ranges(
+    if marks_active and not cuts and fmt != "pdf" and not raster_mark_ranges(
         bleed_mm, height_mm + 2 * bleed_mm, grids[0].height, jpeg=fmt in ("jpg", "jpeg"),
     ):
         warnings.append("Overlap marks will be skipped. Increase bleed or DPI to keep marks clear of the trim.")

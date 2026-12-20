@@ -1,0 +1,248 @@
+"""A grouped checkable print queue. Highlighting a row never changes the batch."""
+from __future__ import annotations
+
+from collections import defaultdict
+from itertools import count
+from pathlib import Path
+
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QTreeWidget,
+    QTreeWidgetItem,
+)
+
+from src.artboard_cutter_core.batch import RETRY_STATES
+from src.artboard_cutter_core.profiles import ArtworkProfile, validate_output_name
+
+KEY = Qt.ItemDataRole.UserRole
+CHECKED, CLEAR = Qt.CheckState.Checked, Qt.CheckState.Unchecked
+
+
+class ArtworkTree(QTreeWidget):
+    activatedRow = Signal(str)
+    edits = Signal()
+    renameRequested = Signal(str)
+    namesRequested = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setAccessibleName("Artwork queue")
+        self.setHeaderLabels(["Output name", "Original size", "Current size", "Status", ""])
+        self.setColumnCount(5)
+        self.header().setStretchLastSection(False)
+        self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.header().setMinimumSectionSize(32)
+        self.header().setSectionsMovable(False)
+        self.setColumnWidth(1, 171)
+        self.setColumnWidth(2, 171)
+        self.setColumnWidth(3, 132)
+        self.setColumnWidth(4, 100)
+        self.setIndentation(16)
+        self.setUniformRowHeights(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setExpandsOnDoubleClick(False)
+        self.setAcceptDrops(False)
+        self.viewport().setAcceptDrops(False)
+        self.setMinimumSize(100, 55)
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.profiles: dict[str, ArtworkProfile] = {}
+        self.items: dict[str, QTreeWidgetItem] = {}
+        self.groups: dict[Path, QTreeWidgetItem] = {}
+        self.checked = set()
+        self.retryable = set()
+        self._next = count(1)
+        self.locked = False
+        self.currentItemChanged.connect(self._current)
+        self.itemClicked.connect(self._click)
+        self.itemDoubleClicked.connect(self._double)
+        self.itemChanged.connect(self._toggled)
+
+    def resizeEvent(self, event):
+        # Preserve a keyboard target that was in view just before shrinking.
+        # A manually scrolled-away selection must not pull the list back.
+        current = self.currentItem()
+        follow = False
+        if current and 0 < event.size().height() < event.oldSize().height():
+            rect = self.visualItemRect(current)
+            follow = rect.isValid() and 0 <= rect.top() < event.oldSize().height()
+        super().resizeEvent(event)
+        width = event.size().width()
+        for col, minimum in ((1, 850), (2, 660), (4, 495)):
+            hidden = width < minimum
+            if hidden != self.isColumnHidden(col):
+                self.setColumnHidden(col, hidden)
+        if follow and self.visualItemRect(current).bottom() >= self.viewport().height():
+            self.scrollToItem(current)
+
+    @staticmethod
+    def children(item):
+        if item.childCount():
+            return [item.child(i).data(0, KEY) for i in range(item.childCount())]
+        return [item.data(0, KEY)]
+
+    def selected_keys(self):
+        return list(dict.fromkeys(k for item in self.selectedItems() for k in self.children(item)))
+
+    def siblings(self, key):
+        return self.children(self.groups[Path(self.profiles[key].file_path)])
+
+    def select_key(self, key):
+        item = self.items[key]
+        if item.parent():
+            item.parent().setExpanded(True)
+        self.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect |
+                            QItemSelectionModel.SelectionFlag.Rows)
+        self.scrollToItem(item)
+
+    def _current(self, item, previous):
+        if item is not None:
+            self.activatedRow.emit(self.children(item)[0])
+
+    def _click(self, item, column):
+        if not self.locked and column == 4 and item.text(4):
+            self.namesRequested.emit(self.children(item)[0])
+
+    def _double(self, item, column):
+        if column != 0:
+            return
+        if item.childCount():
+            item.setExpanded(not item.isExpanded())
+        elif not self.locked:
+            self.renameRequested.emit(item.data(0, KEY))
+
+    def keyPressEvent(self, event):
+        item = self.currentItem()
+        if item is not None and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_F2):
+            if not self.locked:
+                if event.key() == Qt.Key.Key_Space:
+                    self.check(self.children(item), item.checkState(0) != CHECKED)
+                elif not item.childCount():
+                    self.renameRequested.emit(item.data(0, KEY))
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _toggled(self, item, column):
+        if column == 0:
+            self.check(self.children(item), item.checkState(0) == CHECKED)
+
+    def check(self, keys, checked):
+        parents = {}
+        changed = False
+        with QSignalBlocker(self):
+            for key in keys:
+                item, p = self.items[key], self.profiles[key]
+                if not self.locked and p.selected != checked:
+                    changed = True
+                    p.selected = checked
+                (self.checked.add if p.selected else self.checked.discard)(key)
+                item.setCheckState(0, CHECKED if p.selected else CLEAR)
+                if item.parent():
+                    parents[p.file_path] = item.parent()
+            for parent in parents.values():
+                self._group_state(parent)
+        if changed:
+            self.edits.emit()
+
+    def _group_state(self, group):
+        keys = self.children(group)
+        total = sum(k in self.checked for k in keys)
+        group.setCheckState(0, CLEAR if not total else CHECKED if total == len(keys)
+                            else Qt.CheckState.PartiallyChecked)
+        group.setText(3, f"{total}/{len(keys)} selected")
+
+    def refresh(self, key):
+        p, item = self.profiles[key], self.items[key]
+        if p.output_status in RETRY_STATES:
+            self.retryable.add(key)
+        else:
+            self.retryable.discard(key)
+        with QSignalBlocker(self):
+            item.setText(0, p.file_name)
+            item.setText(1, p.original_size_label())
+            item.setText(2, p.current_size_label())
+            status = "Source missing" if p.validation_state == "missing" else p.output_status
+            item.setText(3, "Count pending" if p.pending_panel_count is not None else status)
+            page = f"Page {p.source_page_index + 1} / {p.source_page_count}"
+            item.setToolTip(0, f"{p.file_path}\n{page}\n{item.text(1)} → {item.text(2)}")
+            for col in (1, 2, 3):
+                item.setToolTip(col, item.text(col))
+
+    def rename(self, key, name):
+        if self.locked or key not in self.profiles:
+            return
+        value = validate_output_name(name)
+        profile = self.profiles[key]
+        if value != profile.file_name:
+            profile.output_name = value
+            profile.mark_edited()
+            self.refresh(key)
+            self.edits.emit()
+
+    def append(self, profiles):
+        groups = defaultdict(list)
+        for profile in profiles:
+            groups[Path(profile.file_path)].append(profile)
+        added = []
+        with QSignalBlocker(self):
+            for path, pages in groups.items():
+                if path in self.groups:
+                    continue
+                group = None
+                if len(pages) > 1:
+                    group = QTreeWidgetItem(self, [path.name])
+                    group.setToolTip(0, str(path))
+                    group.setExpanded(True)
+                for p in pages:
+                    key = str(next(self._next))
+                    item = QTreeWidgetItem(group if group is not None else self)
+                    item.setData(0, KEY, key)
+                    self.items[key], self.profiles[key] = item, p
+                    if p.selected:
+                        self.checked.add(key)
+                    item.setCheckState(0, CHECKED if p.selected else CLEAR)
+                    self.refresh(key)
+                    added.append(key)
+                root = group if group is not None else item
+                if group is not None:
+                    self._group_state(group)
+                if path.suffix.lower() == ".ai":
+                    root.setText(4, "Get names")
+                self.groups[path] = root
+        if added:
+            self.edits.emit()
+        return added
+
+    def remove(self, keys):
+        if self.locked or not keys:
+            return
+        with QSignalBlocker(self):
+            for key in set(keys):
+                item = self.items.pop(key)
+                p = self.profiles.pop(key)
+                self.checked.discard(key)
+                self.retryable.discard(key)
+                group = item.parent()
+                if group is not None:
+                    group.removeChild(item)
+                    if group.childCount():
+                        self._group_state(group)
+                        continue
+                root = self.groups.pop(Path(p.file_path))
+                self.takeTopLevelItem(self.indexOfTopLevelItem(root))
+        self.edits.emit()
+
+    def reset_queue(self):
+        with QSignalBlocker(self):
+            self.items.clear()
+            self.profiles.clear()
+            self.groups.clear()
+            self.checked.clear()
+            self.retryable.clear()
+            self.clear()
+        self.edits.emit()

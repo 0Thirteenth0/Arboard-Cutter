@@ -10,7 +10,7 @@ import numpy as np
 import pymupdf as fitz
 from PIL import Image
 
-import artboard_cutter_gui_advanced as gui
+import tests.tk_reference as gui
 from src.artboard_cutter_core.errors import ExportError
 from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.units import pt_to_mm

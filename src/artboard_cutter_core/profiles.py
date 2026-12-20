@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .concurrency import PDF_OPERATION_LOCK
+from .cuts import Cuts
 from .illustrator_integration import get_illustrator_artboard_names
 from .layout import parse_widths_list
 from .modes import is_pdf_preserve_mode, normalize_export_mode
@@ -58,6 +59,7 @@ class ArtworkProfile:
     overlap_mark_opacity: str = str(DEFAULT_MARK_OPACITY)
     # Draft text typed into Panels. Only Set changes the requested widths.
     pending_panel_count: str | None = None
+    cuts: Cuts | None = None
 
     def refresh_source(self, page: SourcePage) -> bool:
         """Refresh the reference size without changing requested panel sizes."""
@@ -115,8 +117,9 @@ class ArtworkProfile:
             return False
         width = str(self.original_width_mm).removesuffix(".0")
         height = str(self.original_height_mm).removesuffix(".0")
-        if (self.panel_widths, self.height_mm) != (width, height):
+        if self.cuts or (self.panel_widths, self.height_mm) != (width, height):
             self.mark_edited()
+        self.cuts = None
         self.panel_widths, self.height_mm = width, height
         self.pending_panel_count = None
         self.validation_state = "pending"

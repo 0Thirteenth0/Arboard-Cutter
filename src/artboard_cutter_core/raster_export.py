@@ -13,13 +13,14 @@ from typing import NamedTuple
 import pymupdf as fitz
 
 from .color_management import normalize_icc_mode, prepare_color_management
+from .cuts import Cuts, CutSheet, build_layout
 from .errors import ExportCancelled
-from .layout import compute_panel_layout
 from .logging_config import log_event
 from .output_io import OutputPlan, StagedOutputSet, build_output_paths
 from .overlap_marks import (
     DEFAULT_MARK_OPACITY,
     draw_pdf_marks,
+    mark_strokes,
     paint_raster_marks,
     panel_marks,
     raster_mark_boxes,
@@ -41,6 +42,7 @@ from .vector_export import print_display_list, print_pixmap, printable_page
 from .verification import (
     RasterPdfSpec,
     image_varies,
+    jpeg_artwork_color,
     pixmap_is_unicolor,
     verify_pdf_output,
     verify_raster_output,
@@ -66,6 +68,7 @@ class PanelPixelGrid(NamedTuple):
     left: int
     right: int
     height: int
+    top: int = 0
 
     @property
     def width(self):
@@ -83,6 +86,13 @@ def panel_pixel_grids(panel_sizes_pt, dpi, layout=None) -> list[PanelPixelGrid]:
     """TIFF/JPG share a horizontal pixel grid. PDF sheets carry exact physical sizes."""
     if not layout:
         return [PanelPixelGrid(0, *render_dimensions(w, h, dpi)) for w, h in panel_sizes_pt]
+    if isinstance(layout[0], CutSheet):
+        return [
+            PanelPixelGrid(_pixel_edge(p.outer_left, dpi), _pixel_edge(p.outer_right, dpi),
+                           max(1, _pixel_edge(p.outer_bottom, dpi) - _pixel_edge(p.outer_top, dpi)),
+                           _pixel_edge(p.outer_top, dpi))
+            for p in layout
+        ]
     height = render_dimensions(*panel_sizes_pt[0], dpi)[1]
     return [
         PanelPixelGrid(_pixel_edge(p.outer_left, dpi), _pixel_edge(p.outer_right, dpi), height)
@@ -391,6 +401,31 @@ class _SheetSampler:
         self.cached = None
         self.left = self.right = 0
         self.complete = False
+        self.band_y = None
+        self.band = None
+
+    def crop(self, grid, full_height, step, cancelled, page, clip, width, height, color_management, rows, margin):
+        """Restart interpolation at the same full-sheet rows, even for offset subpanels."""
+        import numpy as np
+
+        start, stop = rows or (0, height)
+        space = _COLORSPACES[color_management.render_mode]
+        result = fitz.Pixmap(space, fitz.IRect(0, 0, width, stop-start), False)
+        output = np.frombuffer(result.samples_mv, np.uint8).reshape(stop-start, width, space.n)
+        first, last = grid.top+start, grid.top+stop
+        step = min(step, TIFF_BAND_ROWS)
+        for y in range(first//step*step, last, step):
+            if cancelled and cancelled():
+                raise ExportCancelled("Export cancelled.")
+            end = min(y+step, full_height)
+            if self.band_y != y:
+                self.band = None
+                self.band = self.draw(page, page.rect, self.width, full_height, color_management, (y, end), margin)
+                self.band_y = y
+            samples = np.frombuffer(self.band.samples_mv, np.uint8).reshape(end-y, self.width, space.n)
+            a, b = max(y, first), min(end, last)
+            output[a-first:b-first] = samples[a-y:b-y, grid.left:grid.right]
+        return result
 
     def window(self, left, page, _clip, width, height, color_management, rows, margin):
         result = self._sample(page, left, width, height, color_management, rows, margin)
@@ -591,14 +626,14 @@ def _pixmap_from_pil(image):
     return fitz.Pixmap(_COLORSPACES[image.mode], image.width, image.height, image.tobytes(), False)
 
 
-def add_raster_pdf_page(doc, width_pt, height_pt, pixmap, trim):
+def add_raster_pdf_page(doc, width_pt, height_pt, pixmap, trim, clip=""):
     """Place a single panel using the dimensions actually written by MuPDF."""
     page = doc.new_page(width=width_pt, height=height_pt)
     size = set_precise_page_boxes(page, width_pt, height_pt, trim)
     image_xref = page.insert_image(page.rect, pixmap=pixmap, keep_proportion=False)
     resource = page.get_images()[0][7]
     matrix = pdf_image_matrix(*size)
-    doc.update_stream(page.get_contents()[0], f"q\n{matrix}\n/{resource} Do\nQ\n".encode("ascii"))
+    doc.update_stream(page.get_contents()[0], f"q\n{clip}{matrix}\n/{resource} Do\nQ\n".encode("ascii"))
     return page, image_xref
 
 
@@ -639,6 +674,7 @@ def _write_streaming_tiff(
     cancel_check=None,
     log_cb=None,
     mark_boxes=(),
+    shaped=False,
     artwork_rows=None,
     sample_hash=None,
 ) -> tuple[tuple[int, int], bool]:
@@ -679,7 +715,7 @@ def _write_streaming_tiff(
             # bleed bands. Check the source for blank renders before marking.
             marked = any(box[1] < row0 + pix.height and box[3] > row0 for box, _, _ in mark_boxes)
             if color_management.transform is None and not marked:
-                if not artwork_rows:
+                if not artwork_rows and not shaped:
                     source_varies = render_varies
                 elif not source_varies:
                     if first_output is None:
@@ -688,6 +724,8 @@ def _write_streaming_tiff(
                 yield pix.samples_mv
             else:
                 band = color_management.apply(pixmap_to_pil(pix))
+                if shaped and marked:
+                    paint_raster_marks(band, mark_boxes, row0=row0)
                 # A profile can map different source colors to one output.
                 # Include changes exactly between two uniform windows.
                 top, bottom = 0, band.height
@@ -699,7 +737,7 @@ def _write_streaming_tiff(
                         first_output = band.getpixel((0, top))
                     rows = (top, bottom) if marked else None
                     source_varies = band.getpixel((0, top)) != first_output or image_varies(band, rows)
-                if marked:
+                if marked and not shaped:
                     paint_raster_marks(band, mark_boxes, row0=row0)
                 yield memoryview(band.tobytes())
                 del band
@@ -752,6 +790,85 @@ def _write_streaming_tiff(
     return (width_px, height_px), source_varies
 
 
+def check_cut_grid(panels, grids, dpi):
+    for panel, grid in zip(panels, grids, strict=True):
+        if grid.left == grid.right or grid.top == _pixel_edge(panel.outer_bottom, dpi):
+            raise ValueError(f"Piece {panel.index} is smaller than a pixel. Increase the DPI or crop size.")
+
+
+def lost_cut_joins(panel, dpi):
+    """Yield the axis and pixel coordinate of each join whose overlap vanished."""
+    for side, runs in panel.sides.items():
+        vertical = side in ("left", "right")
+        edge = getattr(panel, "content_" + side)
+        sign = -1 if side in ("left", "top") else 1
+        for run in runs:
+            if run.neighbor_extra is None or not (run.neighbor_extra or run.extra):
+                continue
+            at = _pixel_edge(edge - sign * run.neighbor_extra, dpi)
+            if at == _pixel_edge(edge + sign * run.extra, dpi):
+                yield vertical, at
+
+
+def cut_mark_span(panel, grid, dpi, segment, *, jpeg):
+    """Return a printable tick's pixel interval, or None if rounding could affect trim."""
+    x, y, r, b = segment
+    if x == r:
+        start, end, origin, offset, length = y, b, panel.outer_top, grid.top, grid.height
+    else:
+        start, end, origin, offset, length = x, r, panel.outer_left, grid.left, grid.width
+
+    def pixel(value):
+        return min(length, max(0, _pixel_edge(origin + value, dpi) - offset))
+
+    center = _pixel_edge(panel.outer_left + x if x == r else panel.outer_top + y, dpi)
+    if (x == r, center) in lost_cut_joins(panel, dpi):
+        return None
+    edge = pixel(start)
+    a, z = sorted((edge, pixel(end)))
+    if a == z:
+        return None
+    # A fractional sheet origin can round the trim outward. Respect both the
+    # common artwork grid and the physical allowance from the printed edge.
+    room = math.floor(2 * abs(end - start) * dpi / 25.4 + 1e-9)
+    inner = pixel(2 * end - start)
+    first = a // 8 * 8 if jpeg else a
+    last = min(length, (z + 7) // 8 * 8) if jpeg else z
+    if edge == 0 and last > min(room, inner):
+        return None
+    if edge == length and first < max(length - room, inner):
+        return None
+    return a, z
+
+
+def cut_boxes(panel, grid, dpi, marks, *, jpeg):
+    """Blank stepped margins and paint ticks on the assembled artwork's pixel grid."""
+    def px(x):
+        return min(grid.width, max(0, _pixel_edge(panel.outer_left + x, dpi) - grid.left))
+
+    def py(y):
+        return min(grid.height, max(0, _pixel_edge(panel.outer_top + y, dpi) - grid.top))
+
+    boxes = [((px(x), py(y), px(r), py(b)), 1, 1) for x, y, r, b in panel.blanks]
+    if not marks:
+        return boxes
+    for thickness, gray, opacity in mark_strokes(marks.opacity_percent):
+        pixels = max(2 if gray else 1, round(thickness*dpi/25.4))
+        for segment in marks.segments:
+            span = cut_mark_span(panel, grid, dpi, segment, jpeg=jpeg)
+            if span is None:
+                continue
+            a, z = span
+            x, y, r, _ = segment
+            vertical = x == r
+            center = px(x) if vertical else py(y)
+            start = max(0, round(center - pixels/2))
+            end = min(grid.width if vertical else grid.height, start + pixels)
+            rect = (start, a, end, z) if vertical else (a, start, z, end)
+            boxes.append((rect, gray, opacity))
+    return boxes
+
+
 def export_artboards_streaming_from_src(
     src_doc,
     widths_mm,
@@ -778,6 +895,7 @@ def export_artboards_streaming_from_src(
     output_plan: OutputPlan | None = None,
     overlap_marks: bool = False,
     overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
+    cuts: Cuts | None = None,
 ):
     with (
         printable_page(src_doc, page_index) as (print_doc, print_index),
@@ -787,13 +905,14 @@ def export_artboards_streaming_from_src(
         export_fmt_lc = (export_fmt or "pdf").lower()
 
         bleed_eff = max(0.0, float(bleed_mm))
-        panel_layout, target_w_mm, overlap_mm = compute_panel_layout(widths_mm, bleed_eff, overlap_mm, overlap_mode)
+        panel_layout, target_w_mm, overlap_mm = build_layout(widths_mm, height_mm, bleed_eff, overlap_mm, overlap_mode, cuts)
         target_h_mm = height_mm + 2 * bleed_eff
         target_w_pt = mm_to_pt(target_w_mm)
         target_h_pt = mm_to_pt(target_h_mm)
         sx, sy = compute_scale_matrix(src_rect, target_w_pt, target_h_pt)
         final_paths = build_output_paths(outdir, base_name, len(panel_layout), export_fmt)
-        panel_sizes_pt = [(mm_to_pt(p.outer_width), target_h_pt) for p in panel_layout]
+        panel_sizes_pt = [(mm_to_pt(p.outer_width), mm_to_pt(p.outer_height) if cuts else target_h_pt)
+                          for p in panel_layout]
         pixel_layout = panel_layout if export_fmt_lc != "pdf" else None
         # TIFF is rendered in bounded bands, so it can retain the requested DPI.
         eff_dpi = int(dpi)
@@ -802,6 +921,8 @@ def export_artboards_streaming_from_src(
                 panel_sizes_pt, dpi, color_mode, export_fmt_lc, layout=pixel_layout,
             )
         grids = panel_pixel_grids(panel_sizes_pt, eff_dpi, pixel_layout)
+        if cuts and pixel_layout:
+            check_cut_grid(panel_layout, grids, eff_dpi)
 
         if log_cb and eff_dpi != int(dpi):
             limits = f"the {MAX_RENDER_BYTES / 1e6:.0f} MB render budget"
@@ -815,7 +936,7 @@ def export_artboards_streaming_from_src(
         mark_ranges = ()
         if (
             overlap_marks and overlap_mark_opacity and bleed_eff and overlap_mm
-            and len(panel_layout) > 1 and export_fmt_lc != "pdf"
+            and len(panel_layout) > 1 and export_fmt_lc != "pdf" and not cuts
         ):
             mark_ranges = raster_mark_ranges(bleed_eff, target_h_mm, grids[0].height, jpeg=export_fmt_lc in ("jpg", "jpeg"))
             if not mark_ranges and log_cb:
@@ -843,14 +964,26 @@ def export_artboards_streaming_from_src(
         sheet = None
         shared_columns = bool(pixel_layout) and any(a.right > b.left for a, b in pairwise(grids))
         sheet_pixels = grids[-1].right if pixel_layout else round(target_w_pt * eff_dpi / 72)
-        cuts, enlarged = _inspect_artwork(page, panel_layout, grids, target_w_mm, sheet_pixels)
-        if shared_columns and cuts:
-            # The outer edge of an overlap is not a hard vector cut.
-            cuts = {}
-        draw = _render_vector_section if cuts is None else _render_section
+        sheet_height = grids[0].height
+        if cuts:
+            sheet_pixels = max(1, _pixel_edge(target_w_mm, eff_dpi))
+            sheet_height = max(1, _pixel_edge(target_h_mm, eff_dpi))
+            # Two-dimensional leaves need not be in x order. Inspect the entire
+            # artwork, without inferring vertical joins from the output sequence.
+            full_grid = PanelPixelGrid(0, sheet_pixels, sheet_height)
+            edges, enlarged = _inspect_artwork(page, [], [full_grid], target_w_mm, sheet_pixels)
+            # Pure vector cuts with no seam allowance can be drawn at exact
+            # physical bounds, in either direction and regardless of file order.
+            shared_columns = bool(overlap_mm)
+            hard_edges = None if edges is None and not shared_columns else {}
+        else:
+            hard_edges, enlarged = _inspect_artwork(page, panel_layout, grids, target_w_mm, sheet_pixels)
+            if shared_columns and hard_edges:
+                hard_edges = {}
+        draw = _render_vector_section if hard_edges is None else _render_section
         if enlarged is not None:
             draw = partial(_render_enlarged, enlarged, cancel_check)
-        vector_edges = cuts is None and not shared_columns
+        vector_edges = hard_edges is None and not shared_columns
         working_width = max_width
         if isinstance(page, _TiffPage):
             # Native area sampling derives exact coverage from the common
@@ -858,10 +991,11 @@ def export_artboards_streaming_from_src(
             if shared_columns:
                 draw_window = (tiff_band_rows(max_width, 4), 0)
         else:
-            if pixel_layout and len(grids) > 1 and grids[-1].right and not vector_edges:
-                working_width = grids[-1].right
-                sheet = _SheetSampler(working_width, grids[0].height, _COLORSPACES[color_management.render_mode].n, cuts, draw)
-            draw_window = _draw_window_size(page, working_width, grids[0].height, color_management,
+            if pixel_layout and (len(grids) > 1 or cuts) and sheet_pixels and not vector_edges:
+                working_width = sheet_pixels
+                sheet = _SheetSampler(working_width, sheet_height, _COLORSPACES[color_management.render_mode].n,
+                                      hard_edges, draw)
+            draw_window = _draw_window_size(page, working_width, sheet_height, color_management,
                                             enlarged=enlarged is not None)
 
         log_event(
@@ -885,11 +1019,13 @@ def export_artboards_streaming_from_src(
                 left_mm, right_mm = panel.outer_left, panel.outer_right
                 x0_t, x1_t = mm_to_pt(left_mm), mm_to_pt(right_mm)
                 w_t, h_t = panel_sizes_pt[idx]
+                top_mm = panel.outer_top if cuts else 0
+                bottom_mm = panel.outer_bottom if cuts else target_h_mm
                 clip_src = fitz.Rect(
                     src_rect.x0 + x0_t / sx,
-                    src_rect.y0,
+                    src_rect.y0 + mm_to_pt(top_mm) / sy,
                     src_rect.x0 + x1_t / sx,
-                    src_rect.y0 + h_t / sy,
+                    src_rect.y0 + mm_to_pt(bottom_mm) / sy,
                 )
                 grid = grids[idx]
                 target_w_px, target_h_px = grid.width, grid.height
@@ -897,16 +1033,22 @@ def export_artboards_streaming_from_src(
                 if not vector_edges and pixel_layout and grid.right > grid.left:
                     # Use the same source coordinates for every duplicated
                     # column. This also avoids resampling an already aligned TIFF.
-                    clip_src.x0 = src_rect.x0 + src_rect.width * grid.left / grids[-1].right
-                    clip_src.x1 = src_rect.x0 + src_rect.width * grid.right / grids[-1].right
+                    clip_src.x0 = src_rect.x0 + src_rect.width * grid.left / sheet_pixels
+                    clip_src.x1 = src_rect.x0 + src_rect.width * grid.right / sheet_pixels
+                    if cuts:
+                        clip_src.y0 = src_rect.y0 + src_rect.height * grid.top / sheet_height
+                        clip_src.y1 = src_rect.y0 + src_rect.height * (grid.top + grid.height) / sheet_height
                     if sheet:
-                        sampling = partial(sheet.window, grid.left)
+                        sampling = (partial(sheet.crop, grid, sheet_height, draw_window[0], cancel_check) if cuts
+                                    else partial(sheet.window, grid.left))
                 marks = panel_marks(
                     panel_layout, idx, bleed_eff, enabled=overlap_marks, opacity_percent=overlap_mark_opacity,
                 )
                 artwork_rows = None
                 mark_boxes = ()
-                if marks and mark_ranges:
+                if cuts and pixel_layout:
+                    mark_boxes = cut_boxes(panel, grid, eff_dpi, marks, jpeg=export_fmt_lc in ("jpg", "jpeg"))
+                elif marks and mark_ranges:
                     artwork_rows = unmarked_rows(mark_ranges, jpeg=export_fmt_lc in ("jpg", "jpeg"))
                     positions = [_pixel_edge(left_mm + p, eff_dpi) - grid.left for p in marks.positions_mm]
                     mark_boxes = raster_mark_boxes(marks, target_w_px, mark_ranges, positions_px=positions)
@@ -918,7 +1060,7 @@ def export_artboards_streaming_from_src(
                     logging.INFO,
                     "raster_compute_crop",
                     panel=idx + 1,
-                    crop_rect_mm=[left_mm, 0.0, right_mm, target_h_mm],
+                    crop_rect_mm=[left_mm, top_mm, right_mm, bottom_mm],
                     source_clip_pt=[clip_src.x0, clip_src.y0, clip_src.x1, clip_src.y1],
                     output_size_pt=[w_t, h_t],
                     dpi=eff_dpi,
@@ -937,6 +1079,7 @@ def export_artboards_streaming_from_src(
                         dpi=eff_dpi,
                         color_management=color_management,
                         mark_boxes=mark_boxes,
+                        shaped=bool(cuts),
                         artwork_rows=artwork_rows,
                         sample_hash=sample_hash,
                         draw_window=draw_window,
@@ -976,10 +1119,12 @@ def export_artboards_streaming_from_src(
                         output_pix = _pixmap_from_pil(pil_im) if pil_im is not None else pix
                         out = fitz.open()
                         try:
-                            trim = finished_trim_box(
+                            trim = panel.trim if cuts else finished_trim_box(
                                 w_t, h_t, bleed_eff, first=idx == 0, last=idx == len(panel_layout) - 1,
                             )
-                            out_page, image_xref = add_raster_pdf_page(out, w_t, h_t, output_pix, trim)
+                            out_page, image_xref = add_raster_pdf_page(
+                                out, w_t, h_t, output_pix, trim, panel.pdf_clip() if cuts else "",
+                            )
                             _embed_pdf_profile(
                                 out,
                                 image_xref,
@@ -1012,9 +1157,21 @@ def export_artboards_streaming_from_src(
                     else:
                         if pil_im is None:
                             raise RuntimeError("JPG export requires Pillow.")
-                        solid = None if source_varies else pil_im.getpixel((0, artwork_rows[0] if artwork_rows else 0))
                         if mark_boxes:
                             paint_raster_marks(pil_im, mark_boxes)
+                        marked_blocks = ()
+                        if cuts and mark_boxes:
+                            # Stepped blanks are part of the sheet. Exclude only
+                            # DCT blocks touched by actual alignment marks.
+                            marked_blocks = tuple(
+                                (l // 8 * 8, t // 8 * 8, min(target_w_px, (r + 7) // 8 * 8),
+                                 min(target_h_px, (b + 7) // 8 * 8))
+                                for (l, t, r, b), _, _ in mark_boxes[len(panel.blanks):]
+                            )
+                            solid = jpeg_artwork_color(pil_im, marked_blocks)
+                            source_varies = solid is None
+                        else:
+                            solid = None if source_varies else pil_im.getpixel((0, artwork_rows[0] if artwork_rows else 0))
                         save_raster_pil(
                             pil_im,
                             out_path,
@@ -1030,6 +1187,7 @@ def export_artboards_streaming_from_src(
                                 out_path,
                                 expected_size=(target_w_px, target_h_px),
                                 expected_solid=solid,
+                                marked_blocks=marked_blocks,
                                 cancel_check=cancel_check,
                                 expected_dpi=eff_dpi,
                                 expected_mode=color_management.output_mode,

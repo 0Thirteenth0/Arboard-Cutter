@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pymupdf as fitz
 
 import artboard_cutter as cli
-import artboard_cutter_gui_advanced as gui
+import tests.tk_reference as gui
 from src.artboard_cutter_core import illustrator_integration as illustrator
 from src.artboard_cutter_core.jobs import load_job, save_job
 from src.artboard_cutter_core.output_io import FileRevision, OutputPlan, StagedOutputSet
