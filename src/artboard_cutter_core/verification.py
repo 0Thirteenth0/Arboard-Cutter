@@ -479,7 +479,7 @@ class JpegPdfSpec:
                 raise RuntimeError(f"{error} original JPEG ICC profile is missing or changed.")
 
 
-def vector_probe_color(page, clip, size_pt: tuple[float, float], *, blanks=()) -> tuple[int, int, int] | None:
+def vector_probe_color(page, clip, size_pt: tuple[float, float]) -> tuple[int, int, int] | None:
     """Return a solid panel's RGB color, or None for a varied probe.
 
     Align the exact clip to an integer grid with its own origin. Scaling the
@@ -490,12 +490,6 @@ def vector_probe_color(page, clip, size_pt: tuple[float, float], *, blanks=()) -
     clip = inset_render_clip(fitz.Rect(clip) & page.rect, width, height)
     matrix = clip.torect(fitz.Rect(0, 0, width, height))
     pix = page.get_pixmap(matrix=matrix, clip=clip, colorspace=fitz.csRGB, alpha=False)
-    for blank in blanks:
-        # Match the unprinted, stepped strips when comparing a solid PDF
-        # with the original crop. The rectangles are in source coordinates.
-        region = (blank * matrix).irect & pix.irect
-        if not region.is_empty:
-            pix.set_rect(region, (255, 255, 255))
     return pix.pixel(0, 0) if pixmap_is_unicolor(pix) else None
 
 

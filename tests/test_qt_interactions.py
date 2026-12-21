@@ -34,6 +34,8 @@ class StudioInteractions(unittest.TestCase):
         self.window.show()
         self.app.processEvents()
         self.canvas = self.window.canvas
+        QTest.mouseClick(self.canvas, Qt.MouseButton.LeftButton, pos=self.canvas.page_rect().center().toPoint())
+        self.app.processEvents()
 
     def test_drag_edits_only_the_adjacent_pair_and_undoes_in_one_step(self):
         w, canvas = self.window, self.canvas
@@ -221,10 +223,12 @@ class StudioInteractions(unittest.TestCase):
         size = w.canvas.width()
         w.toggle_inspector.click()
         self.app.processEvents()
-        self.assertGreater(w.canvas.width(), size)
+        self.assertFalse(w.inspector.isVisible())
+        self.assertEqual(w.canvas.width(), size)
         w.toggle_inspector.click()
         self.app.processEvents()
         self.assertEqual(w.canvas.width(), size)
+        self.assertTrue(w.inspector.isVisible())
         self.assertEqual(w.canvas.options.overlap_mark_opacity, 38)
 
     def test_background_import_and_export_through_window(self):

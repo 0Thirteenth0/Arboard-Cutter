@@ -80,6 +80,16 @@ def stylesheet(c):
     return """
     QWidget {{ color: {text}; font-family: "Segoe UI"; font-size: 14px; }}
     QMainWindow, QFrame#bar, QFrame#inspector, QFrame#drawer, QDialog, QMenu {{ background: {panel}; }}
+    QFrame#floating {{ background: {panel}; border: 1px solid {border}; border-radius: 10px; }}
+    QFrame#floating QLabel, QFrame#floating QPushButton, QFrame#floating QLineEdit,
+    QFrame#floating QComboBox, QFrame#floating QToolButton#cutMode {{ font-size: 12px; }}
+    QFrame#floating QPushButton#tab {{ font-size: 13px; padding: 0 2px; }}
+    QFrame#floating QLabel#grip {{ font-size: 13px; font-weight: 600; }}
+    QFrame#floating QLabel#grip:focus {{ color: {accent}; }}
+    QFrame#floating QLineEdit {{ padding: 0 6px; }}
+    QFrame#floating QListWidget {{ background: {panel}; border: none; font-size: 13px; }}
+    QFrame#floating QListWidget::item {{ padding: 8px; }}
+    QFrame#floating QListWidget::item:selected {{ background: {selected}; color: {text}; }}
     QTreeWidget, QPlainTextEdit {{ background: {panel}; border: none; outline: none;
         selection-background-color: {selected}; selection-color: {text}; font-size: 13px; }}
     QTreeWidget::item {{ height: 30px; padding: 0 4px; }}

@@ -18,6 +18,7 @@ from src.artboard_cutter_core.jobs import (
     save_job,
 )
 from src.artboard_cutter_core.modes import normalize_export_mode
+from src.artboard_cutter_core.output_io import FileRevision
 from src.artboard_cutter_core.recovery import (
     RecoveryWriter,
     SnapshotLock,
@@ -28,6 +29,7 @@ from src.artboard_cutter_core.recovery import (
 from src.artboard_cutter_core.settings import (
     EXPORT_PRESET_FIELDS,
     AppSettings,
+    default_output_dir,
     load_settings,
     save_settings,
 )
@@ -63,6 +65,22 @@ def read_job(path, *, recovery=False):
         elif p.validation_state == "missing":
             p.validation_state = "pending"
     return profiles, folder
+
+
+def _open_document(path, legacy):
+    # A recovery file or arbitrary JSON opened via "All files" must never
+    # become the implicit destination of a later keyboard save.
+    named = is_job_file_path(path) and not is_snapshot_path(path, legacy) and not path.is_symlink()
+    revision = FileRevision.read(path) if named else None
+    rows, _ = read_job(path)
+    if revision and not revision.matches(path):
+        raise ValueError("The job changed while it was opening. Please open it again.")
+    return rows, revision
+
+
+def _write_document(path, rows, expected):
+    save_job(path, rows, expected_revision=expected)
+    return FileRevision.read(path)
 
 
 class Session:
@@ -118,7 +136,8 @@ class JobActions:
         self.session = Session(lambda text: self.workers.publish("log", text))
         self.recover_timer = QTimer(self, singleShot=True, interval=500)
         self.recover_timer.timeout.connect(self.save_recovery)
-        self.save_after_imports = False
+        self.save_after_imports = None
+        self.job_revision = None
         self.job_busy = False
 
     def schedule_recovery(self):
@@ -217,17 +236,40 @@ class JobActions:
 
         self.workers.start(find, found)
 
-    def save_job_dialog(self):
+    def _set_job_revision(self, revision):
+        self.job_revision = revision
+        self.setWindowTitle(f"{revision.path.name} — Artboard Cutter" if revision else "Artboard Cutter")
+
+    def save_job_as(self):
+        self.save_job_dialog(save_as=True)
+
+    def save_job_dialog(self, *, save_as=False):
         if self.busy:
             return
+        if self.canvas.editing_gesture:
+            self._status("Release the mouse or press Esc before saving.", temporary=True)
+            return
         if self.pending:
-            self.save_after_imports = True
+            self.save_after_imports = partial(self.save_job_dialog, save_as=save_as)
             self._status("Waiting for imports before saving…")
             return
         if not self.profiles:
             self.warn("Empty queue", "Add artwork before saving a job.")
             return
-        filename, _ = QFileDialog.getSaveFileName(self, "Save job", "Artwork.artboard-job", JOB_FILTER)
+        current = self.job_revision
+        if current and not save_as:
+            self.save_job_path(current.path, expected=current)
+            return
+        name = current.path.name if current else "Artwork.artboard-job"
+        try:
+            folder = (self.directory or default_output_dir()).expanduser().absolute()
+            # A native Windows dialog falls back to the process directory
+            # when the proposed parent does not exist yet.
+            folder.mkdir(parents=True, exist_ok=True)
+        except (OSError, RuntimeError, ValueError):
+            folder = Path.home()
+        title = "Save job as" if save_as else "Save job"
+        filename, _ = QFileDialog.getSaveFileName(self, title, str(folder / name), JOB_FILTER)
         if filename:
             path = Path(filename)
             if not path.suffix:
@@ -236,7 +278,7 @@ class JobActions:
                     return
             self.save_job_path(path)
 
-    def save_job_path(self, path):
+    def save_job_path(self, path, *, expected=None):
         if self.busy:
             return
         if self.pending:
@@ -249,7 +291,8 @@ class JobActions:
             return
         self._commit()
         rows = [replace(p) for p in self.profiles.values()]
-        self._job_operation(partial(save_job, path, rows), "save", path)
+        path = Path(path).absolute()
+        self._job_operation(partial(_write_document, path, rows, expected), "save", path)
 
     def load_job_dialog(self):
         if not self.busy:
@@ -259,7 +302,8 @@ class JobActions:
 
     def load_job_path(self, path):
         if not self.busy:
-            self._job_operation(partial(read_job, path), "load", path)
+            path = Path(path).absolute()
+            self._job_operation(partial(_open_document, path, self.session.legacy), "load", path)
 
     def _job_operation(self, fn, verb, path):
         self.job_busy = True
@@ -269,13 +313,16 @@ class JobActions:
         def finished(result, error):
             try:
                 if error:
+                    self._restore_status()
                     self.warn(f"Could not {verb} job", str(error))
                 elif verb == "save":
+                    self._set_job_revision(result)
                     self._status(f"Saved {path.name}", temporary=True)
                 elif not (self.profiles or self.pending) or self.confirm(
                     "Replace current queue?", "Replace this queue and any pending imports with the saved job?"
                 ):
                     self.replace_queue(result[0])
+                    self._set_job_revision(result[1])
                     self._status(f"Loaded {path.name}", temporary=True)
                 else:
                     self._restore_status()

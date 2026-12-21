@@ -4,36 +4,35 @@ Split murals, wall graphics and banners into numbered print panels. Lay out vert
 
 ## Download for Windows
 
-| Windows x64 · v1.5.0 | Getting started |
+| Windows x64 · v1.6.3 | Getting started |
 | --- | --- |
-| **[Download installer (.exe)](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.5.0/ArtboardCutter-1.5.0-Setup.exe)** | Install or upgrade with administrator approval. Setup adds a Start menu shortcut and lets you double-click saved jobs. |
-| **[Download portable app (.exe)](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.5.0/ArtboardCutter.exe)** | Extract the [license bundle (.zip)](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.5.0/ArtboardCutter-1.5.0-Licenses.zip) beside `ArtboardCutter.exe`, then run it directly. No installation required. |
+| **[Download installer (.exe)](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.6.3/ArtboardCutter-1.6.3-Setup.exe)** | Install or upgrade with administrator approval. Setup adds a Start menu shortcut and lets you double-click saved jobs. |
+| **[Download portable app (.exe)](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.6.3/ArtboardCutter.exe)** | Extract the [license bundle (.zip)](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.6.3/ArtboardCutter-1.6.3-Licenses.zip) beside `ArtboardCutter.exe`, then run it directly. No installation required. |
 
-Artwork stays on your computer. Both builds include Python and Qt. They are **unsigned**, so Windows may display an unknown-publisher warning. [Verify your download](docs/guide.md#verify-your-download) against the [SHA-256 checksums](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.5.0/SHA256SUMS.txt).
+Artwork stays on your computer. Both builds include Python and Qt. They are **unsigned**, so Windows may display an unknown-publisher warning. [Verify your download](docs/guide.md#verify-your-download) against the [SHA-256 checksums](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.6.3/SHA256SUMS.txt).
 
-[Latest release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/latest) · [Upgrade from 1.4.0](docs/releases/v1.5.0.md#upgrading-from-140) · [Workspace guide](docs/qt-migration.md) · [Build from source](#development-and-builds)
+[Latest release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/latest) · [Upgrade from 1.5.0](docs/releases/v1.6.3.md#upgrading-from-150) · [Workspace guide](docs/qt-migration.md) · [Build from source](#development-and-builds)
 
-![Artboard Cutter with the Harbor mural split into three panels and the print pieces below the canvas](docs/screenshots/studio-qt.png)
+![Shared canvas with the Harbor LED and Manual artboards selected and Vertical excluded from export](docs/screenshots/shared-canvas.png)
 
-## What’s new in 1.5.0
+## What’s new in 1.6.3
 
-- **LED screen** turns one graphic into four sheets around a screen opening. Drag the opening or enter its measurements.
-- **Manual** lets you move, snap and split individual pieces. Resize from a fixed corner, edge or center without resizing the artwork.
-- **Print pieces** shows each sheet in export order. Select a piece to locate it on the artwork. Switch to **File queue** for batch work.
-- **Overlap marks** stay in the outside bleed, clear of the screen opening and internal gaps. Adjust opacity and check the marks in the preview before exporting.
+- **Shared canvas** shows multiple files at a common scale. Click an artboard to open its floating inspector. Drag a selected title to move the group without changing print coordinates.
+- **Export selected** prints the artboards outlined in blue. Shift-click or Shift-drag to add more, Ctrl-click to toggle one or press Ctrl+A to select all. The file list uses the same selection.
+- **Mixed formats** keeps each artboard’s format until you choose one for the whole selection. Preflight shows the count for each format.
+- **Save job** remembers your selection and arrangement. Shift+S or Ctrl+S saves the current job. First saves and Ctrl+Shift+S (Save As) open the output folder.
+- **LED and Manual** pieces keep continuous artwork across the entire bleed or overlap side, including beside openings. Overlap marks stay in the outside bleed.
 
-![LED screen layout with the opening excluded from four surrounding print pieces](docs/screenshots/led-qt.png)
-
-Older jobs still open. Save LED and Manual layouts under a new name if you need to keep a copy for version 1.4.0. [See the layout and overlap rules](docs/qt-migration.md#led-screens-and-manual-panels).
+[Upgrade notes](docs/releases/v1.6.3.md) · [LED screens and Manual panels](docs/qt-migration.md#led-screens-and-manual-panels)
 
 ## Try a three-panel mural
 
 Open the [Harbor sample PDF](https://github.com/0Thirteenth0/Artboard-Cutter/raw/refs/heads/main/docs/examples/Harbor.pdf) to reproduce the screenshots. The artwork measures 3,020 × 1,520 mm, including bleed.
 
 1. Choose **Open sample** on the empty canvas or add `Harbor.pdf` with **Add files**.
-2. In **Vertical**, check that the three panels are each `1000` mm wide and the finished height is `1500` mm.
+2. In **Layout**, choose **Vertical**. Check that the three panels are each `1000` mm wide and the finished height is `1500` mm.
 3. Set **Bleed** to `10` and **Overlap** to `40`. Choose **Shared** and enable **Overlap marks** at **20%** for 5 mm marks.
-4. Choose **Lossless PDF**, select an output folder and check the row for export. Click **Export**, review the sizes and confirm.
+4. Choose **Lossless PDF**, select an output folder and select the artboard. Click **Export selected**, review the sizes and confirm.
 
 | Harbor_1.pdf | Harbor_2.pdf | Harbor_3.pdf |
 | :---: | :---: | :---: |
@@ -73,4 +72,4 @@ python -m venv .venv
 
 Artboard Cutter is free software under the [GNU AGPLv3](LICENSE) (AGPL-3.0-only), provided without warranty. This license covers the program and leaves the rights to your artwork unchanged.
 
-[Download the full v1.5.0 source bundle](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.5.0/ArtboardCutter-1.5.0-Source.zip) for the application, build scripts, and corresponding PyMuPDF and MuPDF sources. See the [project notice](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+[Download the full v1.6.3 source bundle](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.6.3/ArtboardCutter-1.6.3-Source.zip) for the application, build scripts, and corresponding PyMuPDF and MuPDF sources. See the [project notice](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md).

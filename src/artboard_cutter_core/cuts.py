@@ -137,13 +137,13 @@ def panel_labels(pieces):
 
 
 @dataclass(frozen=True)
-class Span:
-    """One run of a side. None means exposed, zero means a one-sided join."""
+class SheetSide:
+    """One allowance for the complete side, with actual seam ends for marks."""
 
-    start: float
-    end: float
     extra: float
-    neighbor_extra: float | None
+    neighbor_extra: float | None = None  # None means bleed. Zero is a one-sided join.
+    joined_start: bool = False
+    joined_end: bool = False
 
 
 @dataclass(frozen=True)
@@ -152,38 +152,25 @@ class CutSheet(PanelLayout):
     outer_bottom: float
     content_top: float
     content_bottom: float
-    sides: dict[str, tuple[Span, ...]]
+    sides: dict[str, SheetSide]
     outer_sides: frozenset[str]
-    # Unprinted portions of a rectangular sheet, in local top-down millimetres.
-    blanks: tuple[tuple[float, float, float, float], ...]
     trim: tuple[float, float, float, float]
 
     @property
     def outer_height(self):
         return self.outer_bottom - self.outer_top
 
-    def pdf_clip(self):
-        """Subtract the unused edge strips, even when two strips meet at a corner."""
-        w, h = mm_to_pt(self.outer_width), mm_to_pt(self.outer_height)
-        commands = []
-        for rect in self.blanks:
-            x, y, r, b = map(mm_to_pt, rect)
-            # Leave the sheet boundary to the page box. A coincident second
-            # clip would antialias even the unaffected portions of an edge.
-            x = -1 if x <= EPS else x
-            y = -1 if y <= EPS else y
-            r = w + 1 if r >= w - EPS else r
-            b = h + 1 if b >= h - EPS else b
-            commands.append(
-                f"-2 -2 {w + 4:.10f} {h + 4:.10f} re {x:.10f} {h - b:.10f} {r - x:.10f} {b - y:.10f} re W* n\n"
-            )
-        return "".join(commands)
 
-
-def _contacts(pieces, width, height, overlap, left):
-    """Find shared intervals, ignoring point contacts. Never infer joins from list order."""
-    joins = [{"left": [], "right": [], "top": [], "bottom": []} for _ in pieces]
+def _contacts(pieces, width, height, bleed, overlap, left):
+    """A positive length of contact makes the whole side a seam, even across gaps."""
+    sides = [dict.fromkeys(("left", "right", "top", "bottom"), SheetSide(bleed)) for _ in pieces]
     early, late = (0, overlap) if left else (overlap / 2, overlap / 2)
+
+    def touch(i, side, start, end, extra, neighbor):
+        previous = sides[i][side]
+        length = pieces[i].height if side in ("left", "right") else pieces[i].width
+        sides[i][side] = SheetSide(extra, neighbor, previous.joined_start or start <= EPS,
+                                   previous.joined_end or end >= length - EPS)
 
     def join(i, j, start, end, vertical):
         a, b = pieces[i], pieces[j]
@@ -193,8 +180,8 @@ def _contacts(pieces, width, height, overlap, left):
             limit, first, second, ai, bj = min(a.height, b.height), "bottom", "top", a.x, b.x
         if overlap >= limit:
             raise ValueError(f"Overlap must be smaller than the adjoining panel dimension ({limit:g} mm).")
-        joins[i][first].append(Span(start - ai, end - ai, early, late))
-        joins[j][second].append(Span(start - bj, end - bj, late, early))
+        touch(i, first, start - ai, end - ai, early, late)
+        touch(j, second, start - bj, end - bj, late, early)
 
     # Sweep along the more finely divided axis. A stack of 999 rows should
     # only compare consecutive rows while dragging a horizontal divider.
@@ -221,49 +208,17 @@ def _contacts(pieces, width, height, overlap, left):
                 upper, lower = (i, j) if a.y < b.y else (j, i)
                 join(upper, lower, x0, x1, False)
         active.append(j)
-    return joins
+    return sides
 
 
-def _runs(joins, size, bleed):
-    cursor = 0
-    for span in sorted(joins, key=lambda s: s.start):
-        if span.start > cursor + EPS:
-            yield Span(cursor, span.start, bleed, None)
-        yield span
-        cursor = span.end
-    if size - cursor > EPS:
-        yield Span(cursor, size, bleed, None)
-
-
-def _sheet(index, p, joins, bleed, width, height):
-    sides = {}
-    extra = {}
-    trim = {}
-    for side, matches in joins.items():
-        size = p.height if side in ("left", "right") else p.width
-        sides[side] = tuple(_runs(matches, size, bleed))
-        extra[side] = max(run.extra for run in sides[side])
-        # A single PDF TrimBox must enclose all printed overlaps on a stepped side.
-        trim[side] = mm_to_pt(extra[side] - max((s.extra for s in matches), default=0))
+def _sheet(index, p, sides, bleed, width, height):
+    extra = {side: edge.extra for side, edge in sides.items()}
+    # The PDF trim includes overlap. Only completely exposed sides have bleed.
+    trim = {side: mm_to_pt(bleed) if edge.neighbor_extra is None else 0 for side, edge in sides.items()}
     l, t = extra["left"], extra["top"]
     w, h = l + p.width + extra["right"], t + p.height + extra["bottom"]
-    blanks = []
-    for side, runs in sides.items():
-        vertical = side in ("left", "right")
-        for i, run in enumerate(runs):
-            gap = extra[side] - run.extra
-            if gap <= EPS:
-                continue
-            a = 0 if i == 0 else run.start + (t if vertical else l)
-            b = (h if vertical else w) if i == len(runs) - 1 else run.end + (t if vertical else l)
-            blanks.append(
-                {
-                    "left": (0, a, gap, b),
-                    "right": (w - gap, a, w, b),
-                    "top": (a, 0, b, gap),
-                    "bottom": (a, h - gap, b, h),
-                }[side]
-            )
+    # The opening removes finished pieces only. Fill the complete rectangular
+    # sheet from the source, even where a join ends partway along an edge.
     x, y = p.x + bleed, p.y + bleed
     # The perimeter belongs to the full artwork, even when every manual piece is inset.
     distances = {"left": p.x, "top": p.y, "right": width - p.right, "bottom": height - p.bottom}
@@ -280,7 +235,6 @@ def _sheet(index, p, joins, bleed, width, height):
         y + p.height,
         sides,
         frozenset(side for side, gap in distances.items() if abs(gap) <= EPS),
-        tuple(blanks),
         (trim["left"], trim["bottom"], mm_to_pt(w) - trim["right"], mm_to_pt(h) - trim["top"]),
     )
 
@@ -296,7 +250,7 @@ def build_layout(widths, height, bleed, overlap, method, cuts=None):
     ):
         raise ValueError("Enter a valid size and non-negative bleed and overlap.")
     pieces = cuts.leaves(width, height)
-    joins = _contacts(pieces, width, height, overlap, method.lower().startswith("left"))
+    joins = _contacts(pieces, width, height, bleed, overlap, method.lower().startswith("left"))
     sheets = [
         _sheet(i, p, contacts, bleed, width, height)
         for i, (p, contacts) in enumerate(zip(pieces, joins, strict=True), 1)

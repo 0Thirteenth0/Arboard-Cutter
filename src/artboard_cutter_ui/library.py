@@ -20,11 +20,12 @@ from src.artboard_cutter_core.profiles import (
     make_unique_output_names,
     sanitize_output_name,
 )
-from src.artboard_cutter_core.source_state import SourcePage
+from src.artboard_cutter_core.source_state import SourcePage, source_stamp
 
 from .backend import SAMPLE_PATH, load_document, sample_source
 from .canvas import preview_image
 from .editor import History, measurements
+from .previews import PreviewCache
 from .render_process import large_source
 from .session import defaults
 
@@ -40,11 +41,49 @@ class ArtworkActions:
         self.import_epoch = 0
         self.imports, self.deferred_imports = deque(), []
         self.import_active = False
+        self.select_after_imports = False
         self.current_preview = self.next_preview = self.deferred_preview = None
+        self.canvas.cache = PreviewCache(self)
+        self.canvas.boardPicked.connect(self.pick_board)
+        self.canvas.boardsSelected.connect(self.pick_boards)
+        self.canvas.boardsMoved.connect(self.schedule_recovery)
         self.tree.activatedRow.connect(self.switch)
         self.tree.edits.connect(self.queue_edited)
         self.tree.renameRequested.connect(self.rename)
         self.tree.namesRequested.connect(self.fetch_names)
+
+    def pick_board(self, key):
+        if key in self.profiles:
+            self.pick_boards({key})
+
+    def select_all_boards(self):
+        if self.busy:
+            return
+        if self.pending:
+            self.select_after_imports = True
+            self._status("Selecting all artboards when imports finish…")
+            self._enable()
+        elif self.profiles:
+            self.pick_boards(self.profiles.keys())
+
+    def pick_boards(self, keys):
+        if self.busy:
+            return
+        if self.select_after_imports:
+            self.select_after_imports = False
+            self._enable()
+            self._restore_status()
+        if self.canvas._board_press:
+            self.canvas._end_drag()
+        if keys and self.active not in keys:
+            # Only one detail preview is needed, even when the box spans the entire queue.
+            primary = next((key for key in self.profiles if key in keys), None)
+            if primary is None:
+                return
+            self.tree.select_key(primary)
+        self.tree.replace_checked(keys)
+        self.tree.highlight_keys(self.tree.checked)
+        self.show_inspector(len(self.tree.checked) == 1)
 
     def open_file(self):
         if self.busy:
@@ -100,12 +139,16 @@ class ArtworkActions:
     def _import_next(self):
         if self.import_active or not self.imports or self.busy:
             return
-        epoch, path, values, sample = self.imports.popleft()
+        # Give the first artwork priority. For large drops, batch later rows
+        # so the queue and the entire scene are laid out once per group.
+        size = min(12, len(self.imports)) if self.active and len(self.pending) >= 12 else 1
+        batch = [self.imports.popleft() for _ in range(size)]
+        epoch, path, _, _ = batch[0]
         self.import_active = True
         self._status(f"Reading {path.name}   ·   {len(self.pending)} remaining")
         self._enable()
 
-        def read():
+        def probe(path, values, sample):
             actual = path.resolve(strict=True)
             if sample:
                 return [load_document(actual, sample_layout=True).profile]
@@ -113,46 +156,84 @@ class ArtworkActions:
                 return self.workers.renderer.call("import", actual, values)
             return create_artwork_profiles(actual, **values)
 
-        def finished(profiles, error):
+        def read():
+            results = []
+            for _, source, values, sample in batch:
+                try:
+                    profiles = probe(source, values, sample)
+                except Exception as exc:  # noqa: BLE001 - report each decoder error on its own row
+                    results.append((source, values, None, exc))
+                else:
+                    results.append((source, values, profiles, None))
+            return results
+
+        def finished(results, error):
             self.import_active = False
             if epoch == self.import_epoch:
-                result = path, values, profiles, error
+                if error:
+                    results = [(p, values, None, error) for _, p, values, _ in batch]
                 if self._exporting or self.job_busy:
-                    self.deferred_imports.append(result)
+                    self.deferred_imports.extend(results)
                 elif not self._closing or self._keep_snapshot:
-                    self._add_import(*result)
+                    self._add_imports(results)
             self._import_next()
 
         self.workers.start(read, finished)
 
-    def _add_import(self, path, values, profiles, error):
-        self.pending.discard(path)
-        if error:
+    def _add_imports(self, results):
+        profiles = []
+        for path, values, pages, error in results:
+            self.pending.discard(path)
+            if not error:
+                profiles.extend(pages)
+                continue
             self.log(f"[WARN] Cannot probe {path}: {error_message(error)}")
             failed = ArtworkProfile(file_path=str(path), output_name=sanitize_output_name(path.stem, "Artwork"),
                                     output_status="Probe failed", validation_state="error",
                                     raster_export_format=values["export_format"], **values)
             failed.apply_export_mode_rules()
-            profiles = [failed]
+            profiles.append(failed)
         added = self.tree.append(profiles)
         if added:
             self.log("\n".join(f"[INFO] {p.file_name}    {p.original_size_label()}" for p in profiles))
             if not self._closing:
-                if not self.active or not self.pending:
+                if not self.active:
                     self.tree.select_key(added[0])
                 self.drawer.auto_open()
             self._enable()
+        if not self.pending and self.select_after_imports and not self._closing:
+            self.select_after_imports = False
+            self.select_all_boards()
+            self._enable()
         if not self.pending and self.save_after_imports and not self._closing:
-            self.save_after_imports = False
-            self.save_job_dialog()
+            save, self.save_after_imports = self.save_after_imports, None
+            save()
 
     def flush_imports(self):
         results, self.deferred_imports = self.deferred_imports, []
-        for args in results:
-            self._add_import(*args)
+        if results:
+            self._add_imports(results)
         self._import_next()
 
     def queue_edited(self):
+        rows_changed = self.canvas.scene.boards.keys() != self.profiles.keys()
+        if rows_changed:
+            self.canvas._end_drag()
+            self.canvas.scene.sync(self.profiles)
+            self.canvas.cache.sync()
+            self.canvas.fit()
+        # The saved export flags also drive the blue outlines. A queue row
+        # can still receive keyboard focus without changing the print set.
+        if self.canvas.selected_boards != self.tree.checked:
+            if not rows_changed:
+                self.select_after_imports = False
+            if self.canvas._board_press:
+                self.canvas._end_drag()
+            self.canvas.selected_boards = frozenset(self.tree.checked)
+            self._selection_format()
+            if len(self.tree.checked) != 1 or self.active not in self.tree.checked:
+                self.show_inspector(False)
+        self.canvas.update()
         self.drawer.update_count()
         if self.active in self.profiles:
             self._title()
@@ -171,7 +252,9 @@ class ArtworkActions:
         self.imports.clear()
         self.deferred_imports.clear()
         self.names_pending.clear()
-        self.save_after_imports = False
+        self.save_after_imports = None
+        self.select_after_imports = False
+        self._set_job_revision(None)
         self._clear_active()
         self.history.clear()
         self.invalid_totals.clear()
@@ -186,7 +269,9 @@ class ArtworkActions:
 
     def _clear_active(self):
         self._cancel_preview()
+        self.show_inspector(False)
         self.active = self.profile = None
+        self.canvas.scene.active = None
         self._valid = False
         self.canvas.clear_image("")
         self.name.set_value("Artwork preview")
@@ -213,8 +298,10 @@ class ArtworkActions:
             self.tree.select_key(target)
             self.switch(target)
             self._title()
-        elif not self.pending:
-            self.workers.release_renderer()
+        else:
+            self._set_job_revision(None)
+            if not self.pending:
+                self.workers.release_renderer()
         self._enable()
 
     def rename(self, key):
@@ -283,7 +370,16 @@ class ArtworkActions:
 
     def _title(self):
         p = self.profile
-        self.name.set_value(p.file_name if p.file_name != Path(p.file_path).stem else p.source_file_name)
+        self.canvas.scene.active = self.active
+        self.inspector.set_title(p.file_name)
+        count = len(self.canvas.selected_boards)
+        if count > 1 and self.active in self.canvas.selected_boards and not self.canvas.inspector_open:
+            self.name.set_value(f"{count} artboards selected")
+            self.selection_hint.setText("Drag to move   ·   Esc to clear")
+        else:
+            self.selection_hint.setText("Shift to add   ·   Ctrl+A for all" if self.canvas.scene.multi
+                                        else "Click artwork to edit")
+            self.name.set_value(p.file_name if p.file_name != Path(p.file_path).stem else p.source_file_name)
         keys = self.tree.siblings(self.active)
         self.navigation.setVisible(p.source_page_count > 1)
         self.page_label.setText(f"{p.source_page_index+1} / {p.source_page_count}")
@@ -305,11 +401,14 @@ class ArtworkActions:
         if self._closing or self.active == key or key not in self.profiles:
             return
         self._commit()
+        self.show_inspector(False)
         self.active, self.profile = key, self.profiles[key]
         self.history.setdefault(key, History(measurements(self.profile)))
         self._title()
         self.preview(key)
         self._sync()
+        if self.canvas.scene.multi and key not in self.canvas.scene.visible(self.canvas):
+            self.canvas.focus_artboard()
 
     def _cancel_preview(self):
         if self.current_preview:
@@ -317,8 +416,9 @@ class ArtworkActions:
         self.next_preview = self.deferred_preview = None
 
     def preview(self, key):
-        # At most one render in flight and one latest request. No per-row pixmap cache.
+        # Prioritize the latest active artwork over speculative overview work.
         self._cancel_preview()
+        self.canvas.cache.cancel()
         self.canvas.clear_image("Rendering preview…")
         self.next_preview = key
         self._start_preview()
@@ -330,8 +430,11 @@ class ArtworkActions:
         p = self.profiles[key]
         cancel = self.current_preview = Event()
         path, index = Path(p.file_path), p.source_page_index
+        cached = self.canvas.cache.lookup(key)
 
         def read():
+            if cached and source_stamp(path) == cached[1].revision:
+                return cached
             if large_source(path):
                 doc = self.workers.renderer.call("preview", path, index, cancelled=cancel.is_set)
             else:
@@ -346,17 +449,20 @@ class ArtworkActions:
             self.current_preview = None
             if not self._closing and not cancel.is_set() and key == self.active:
                 if error:
+                    self.canvas.cache.fail(key)
                     self.canvas.message = "Preview unavailable · See Activity log"
                     self.canvas.update()
                     self.log(f"[WARN] Cannot render {p.file_path}: {error_message(error)}")
                 else:
                     image, page = result
+                    self.canvas.cache.remember(key, image, page)
                     self.canvas.set_image(image)
                     if self._exporting:
                         self.deferred_preview = key, page
                     else:
                         self.accept_preview(key, page)
             self._start_preview()
+            self.canvas.cache.start()
         self.workers.start(read, finished)
 
     def accept_preview(self, key, page):

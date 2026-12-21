@@ -77,6 +77,7 @@ class ProofStrip(QAbstractScrollArea):
         c = self.canvas
         if not 0 <= i < len(c.panels) or self.studio.busy or not c.editable:
             return
+        self.studio.show_inspector(True)
         if c.options.cuts and not c.options.cuts.screen:
             self.studio.piece_editor.select(i)
         else:
@@ -143,9 +144,6 @@ class ProofStrip(QAbstractScrollArea):
             source = QRectF(sheet.outer_left * sx, getattr(sheet, "outer_top", 0) * sy, w * sx, h * sy)
             painter.fillRect(art, Qt.GlobalColor.white)
             painter.drawImage(art, c.image, source)
-            for x, y, r, b in getattr(sheet, "blanks", ()):
-                blank = QRectF(art.x() + x * scale, art.y() + y * scale, (r-x) * scale, (b-y) * scale)
-                painter.fillRect(blank, Qt.GlobalColor.white)
         text = QRectF(art.right() + 10, frame.center().y(), frame.right() - art.right() - 10, 21)
         align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         for value, bold in ((size, False), (self.names[i], True)):

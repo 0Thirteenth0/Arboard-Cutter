@@ -59,10 +59,10 @@ class QueueTests(DesktopCase):
         self.queue()
         w.drawer.none_button.click()
         self.assertFalse(w.run.isEnabled())
-        self.assertIn("Check jobs", w.status.toolTip())
+        self.assertIn("Select artboards", w.status.toolTip())
         w.drawer.all_button.click()
         self.assertTrue(w.run.isEnabled())
-        self.assertNotIn("Check jobs", w.status.toolTip())
+        self.assertNotIn("Select artboards", w.status.toolTip())
 
     def multipage(self):
         path = self.root / "Grouped.ai"
@@ -71,6 +71,40 @@ class QueueTests(DesktopCase):
                 doc.new_page(width=90 + index, height=100).insert_text((4, 15), str(index))
             doc.save(path)
         return create_artwork_profiles(path)
+
+    def test_four_page_selection_exports_all_pages_and_restores_the_saved_subset(self):
+        w, c = self.w, self.w.canvas
+        pages = self.multipage()
+        for p in pages:
+            p.export_mode = "PDF Preserve"
+            p.apply_export_mode_rules()
+        keys = self.queue(*pages)
+        group = w.tree.topLevelItem(0)
+        group.setExpanded(False)
+        self.assertIn("0/4", w.drawer.queue_tab.text())
+        self.assertFalse(w.run.isEnabled())
+        c.setFocus()
+        QTest.keyClick(c, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(group.checkState(0), Qt.CheckState.Checked)
+        self.assertIn("4/4", w.drawer.queue_tab.text())
+        self.assertEqual(c.selected_boards, set(keys))
+        self.assertTrue(w.run.isEnabled())
+        w.run.click()
+        self.wait()
+        self.assertEqual({p.name for p in self.out.iterdir()}, {f"Grouped{i}_1.pdf" for i in range(1, 5)})
+        for i in range(4):
+            with fitz.open(self.out / f"Grouped{i+1}_1.pdf") as pdf:
+                self.assertEqual(pdf[0].get_text().strip(), str(i))
+        w.tree.check(keys[::2], False)
+        self.assertEqual(c.selected_boards, set(keys[1::2]))
+        job = self.root / "subset.artboard-job"
+        w.save_job_path(job)
+        self.wait()
+        restored = self.queue(*load_job(job))
+        self.assertEqual(c.selected_boards, set(restored[1::2]))
+        self.assertEqual(c.selected_boards, w.tree.checked)
+        self.assertIn("2/4", w.drawer.queue_tab.text())
+        self.assertFalse(w.inspector.isVisible())
 
     def test_multifile_drop_group_and_checked_rows(self):
         rows = self.multipage()
@@ -85,10 +119,10 @@ class QueueTests(DesktopCase):
         self.wait()
         self.assertEqual(len(w.profiles), 5)
         self.assertFalse(w.tree.checked)
-        if w.drawer.short:
-            self.assertTrue(w.canvas.isVisible())
-            self.assertFalse(w.tree.isVisible())
-            w.drawer.queue_tab.click()
+        self.assertTrue(w.canvas.isVisible())
+        self.assertFalse(w.tree.isVisible())
+        self.assertEqual(len(w.canvas.scene.rects), 5)
+        w.drawer.queue_tab.click()
         self.assertTrue(w.tree.isVisible())
         group = w.tree.topLevelItem(1)
         self.assertEqual(group.childCount(), 4)

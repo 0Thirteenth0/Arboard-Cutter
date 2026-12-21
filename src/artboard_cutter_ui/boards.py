@@ -1,0 +1,271 @@
+"""Physical artboard placement and painting. Scene positions never enter a print job."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from itertools import accumulate
+
+from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+
+from src.artboard_cutter_core.batch import validate_profile
+from src.artboard_cutter_core.cuts import build_layout
+from src.artboard_cutter_core.layout import format_panel_label, parse_widths_list
+
+from .cut_canvas import draw_sheets
+
+
+@dataclass
+class BoardPress:
+    """A canvas gesture stays provisional until the left button is released."""
+    key: str | None
+    part: str
+    start: QPointF
+    origins: dict[str, QPointF] = field(default_factory=dict)
+    box: QRectF | None = None
+    hits: frozenset[str] = frozenset()
+
+
+@dataclass
+class Board:
+    width: float
+    height: float
+    bleed: float
+    seams: tuple
+    dimensions: str
+    valid: bool = True
+    sheets: tuple | None = None
+
+    def cut_sheets(self, profile):
+        if self.sheets is None:
+            try:
+                v = validate_profile(profile, preview=True)
+                sheets, _, _ = build_layout(v.widths_mm, v.height_mm, v.bleed_mm, v.overlap_mm,
+                                             v.overlap_mode, v.cuts)
+                self.sheets = tuple(sheets)
+            except (ValueError, OverflowError):
+                # Invalid drafts can still be selected for correction.
+                self.sheets = ()
+        return self.sheets
+
+    @classmethod
+    def from_profile(cls, profile):
+        try:
+            widths = parse_widths_list(profile.panel_widths)
+            w, h, b = sum(widths), float(profile.height_mm), float(profile.bleed_mm or 0)
+            if (not widths or min(widths) <= 0 or min(w, h) <= 0 or b < 0
+                    or not math.isfinite(w + h + 2 * b)):
+                raise ValueError
+            return cls.create(widths, h, b)
+        except (ValueError, OverflowError):
+            # A draft or missing file still needs a selectable location.
+            return cls(1, 1, 0, (), "Check size", False)
+
+    @classmethod
+    def create(cls, widths, height, bleed):
+        width = sum(widths)
+        dims = f"{format_panel_label(width)} × {format_panel_label(height)} mm"
+        return cls(width + 2 * bleed, height + 2 * bleed, bleed,
+                   tuple(accumulate(widths[:-1], initial=bleed))[1:], dims)
+
+
+class BoardScene:
+    """Queue order, a common mm scale and a single camera for the whole job."""
+
+    def __init__(self):
+        self.profiles = {}
+        self.active = None
+        self.boards = {}
+        self.rects = {}
+        self.width = self.height = 1.
+        self.gap = 0.
+
+    @property
+    def multi(self):
+        return len(self.boards) > 1
+
+    def sync(self, profiles):
+        self.profiles = profiles
+        if self.boards.keys() == profiles.keys():
+            return
+        self.boards = {k: self.boards.get(k) or Board.from_profile(p) for k, p in profiles.items()}
+        self.arrange()
+
+    def update_active(self, opts, panels):
+        if self.active not in self.boards:
+            return
+        old = self.boards[self.active]
+        new = Board.create(opts.widths_mm, opts.height_mm, opts.bleed_mm)
+        if opts.cuts:
+            new.sheets = tuple(panels)
+        self.boards[self.active] = new
+        if (old.width, old.height, old.valid) != (new.width, new.height, new.valid):
+            self.arrange()
+
+    def arrange(self):
+        self.rects.clear()
+        if not self.multi:
+            return
+        # Choose the row length that uses a landscape workspace best. Keeping
+        # positions in mm means a window resize never reorders the boards.
+        valid = [b for b in self.boards.values() if b.valid]
+        avg_w = sum(b.width for b in valid) / len(valid) if valid else 1.
+        avg_h = sum(b.height for b in valid) / len(valid) if valid else 1.
+        sizes = [(k, b.width, b.height) if b.valid else (k, avg_w, avg_h) for k, b in self.boards.items()]
+        n = len(sizes)
+        gap_x, self.gap = avg_w * .095, avg_h * (.24 if n <= 9 else .48)
+        if any(p.canvas_position is not None for p in self.profiles.values()):
+            for key, w, h in sizes:
+                pos = self.profiles[key].canvas_position
+                if pos is not None:
+                    self.rects[key] = QRectF(*pos, w, h)
+            bounds = self.bounds()
+            x = bounds.right() + gap_x
+            for key, w, h in sizes:
+                if key not in self.rects:
+                    self.rects[key] = QRectF(x, bounds.top(), w, h)
+                    x += gap_x + w
+            self.recenter()
+            return
+        ideal = round(math.sqrt(n * 1.8 * (avg_h + self.gap) / (avg_w + gap_x)))
+        best = math.inf
+        for cols in sorted({1, n, *(max(1, min(n, ideal + i)) for i in range(-2, 3))}):
+            rows = [sizes[i:i + cols] for i in range(0, n, cols)]
+            widths = [sum(w for _, w, _ in row) + gap_x * (len(row)-1) for row in rows]
+            heights = [max(h for _, _, h in row) for row in rows]
+            w, h = max(widths), sum(heights) + self.gap * (len(rows)-1)
+            score = max(w / 1.8, h)
+            if score < best:
+                best = score
+                layout = rows, widths, heights
+                self.width, self.height = w, h
+        y = -self.height / 2
+        for row, width, height in zip(*layout, strict=True):
+            x = -width / 2
+            for key, w, h in row:
+                self.rects[key] = QRectF(x, y, w, h)
+                x += w + gap_x
+            y += height + self.gap
+
+    def bounds(self):
+        area = QRectF()
+        for rect in self.rects.values():
+            area = area.united(rect)
+        return area
+
+    def recenter(self):
+        bounds = self.bounds()
+        self.width, self.height = bounds.width(), bounds.height()
+        center = bounds.center()
+        for key, rect in self.rects.items():
+            rect.translate(-center)
+            self.profiles[key].canvas_position = (rect.x(), rect.y())
+        return center
+
+    def rect(self, key, scale, center):
+        r = self.rects[key]
+        return QRectF(center.x() + r.x()*scale, center.y() + r.y()*scale,
+                      r.width()*scale, r.height()*scale)
+
+    def intersecting(self, canvas, area):
+        """Test artwork bounds at the current zoom without loading any previews."""
+        if not self.multi:
+            if (self.active and canvas.options and not canvas.image.isNull()
+                    and canvas.page_rect().intersects(area)):
+                yield self.active
+            return
+        scale, center = canvas.scale, canvas._center() + canvas.pan
+        world = QRectF((area.topLeft()-center)/scale, (area.bottomRight()-center)/scale)
+        for key, rect in self.rects.items():
+            if world.intersects(rect):
+                yield key
+
+    def visible(self, canvas):
+        if not self.multi:
+            return {}
+        scale, center = canvas.scale, canvas._center() + canvas.pan
+        viewport = QRectF(canvas.rect()).adjusted(-4, -4, 4, 30)
+        visible = {key: self.rect(key, scale, center) for key in self.intersecting(canvas, viewport)}
+        if self.active in visible:
+            visible[self.active] = visible.pop(self.active)
+        return visible
+
+    def header(self, box, scale):
+        if box.width() < 19 or self.gap * scale < 16:
+            return QRectF()
+        h = min(23., self.gap * scale - 2)
+        return QRectF(box.x(), box.y() - h - 1, box.width(), h)
+
+    def hit(self, canvas, pos):
+        if not self.multi:
+            if self.active and canvas.options and not canvas.image.isNull() and canvas.page_rect().contains(pos):
+                return self.active, "art"
+        else:
+            scale = canvas.scale
+            visible = self.visible(canvas)
+            for key, rect in reversed(visible.items()):
+                if rect.contains(pos):
+                    return key, "art"
+                header = self.header(rect, scale)
+                if header.contains(pos):
+                    return key, "name"
+        return None
+
+    def draw(self, canvas, painter, cache):
+        visible = self.visible(canvas)
+        cache.request(visible)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        font = QFont("Segoe UI")
+        font.setPixelSize(12)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        scale = canvas.scale
+        highlighted = canvas.highlighted_boards
+        for key, box in visible.items():
+            b, profile = self.boards[key], self.profiles[key]
+            current = key == self.active
+            selected = key in highlighted
+            header = self.header(box, scale)
+            if not header.isEmpty():
+                self._label(painter, metrics, header, profile, b, selected)
+            if selected:
+                painter.setPen(QPen(QColor("#80cdff"), 2))
+                painter.drawRect(box.adjusted(-2, -2, 2, 2))
+            if current and canvas.options and not canvas.image.isNull():
+                continue
+            thumb = cache.thumbnail(key)
+            if thumb is None:
+                painter.fillRect(box, QColor("#344151"))
+                if box.width() > 66 and box.height() > 20:
+                    painter.setPen(QColor("#ebf2ff"))
+                    painter.drawText(box, Qt.AlignmentFlag.AlignCenter,
+                                     "Unavailable" if key in cache.failed else "Loading…")
+                continue
+            painter.drawImage(box, thumb)
+            if not b.valid or min(box.width(), box.height()) < 16:
+                continue
+            if profile.cuts:
+                sheets = b.cut_sheets(profile)
+                if sheets:
+                    draw_sheets(painter, box, scale, sheets, canvas.guides)
+            elif canvas.guides:
+                painter.setPen(QPen(QColor(225, 245, 255, 195), 1))
+                last = -math.inf
+                for seam in b.seams:
+                    x = box.x() + seam * scale
+                    if x-last >= 3:
+                        painter.drawLine(QLineF(x, box.top(), x, box.bottom()))
+                        last = x
+        painter.restore()
+
+    @staticmethod
+    def _label(p, metrics, rect, profile, board, selected):
+        p.setPen(QColor("#8bdaff" if selected else "#f0f5ff"))
+        text = rect.adjusted(0, 0, -1, 0)
+        name = profile.file_name
+        if text.width() > metrics.horizontalAdvance(name + board.dimensions) + 24:
+            p.drawText(text, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, board.dimensions)
+        p.drawText(text, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, int(text.width())))

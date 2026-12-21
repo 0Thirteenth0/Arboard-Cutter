@@ -55,20 +55,31 @@ $artwork.cuts = @{screen = $null; pieces = @(
     @{x=50; y=35; width=50; height=10; group=2; anchor=8}
 )}
 @{version = 3; profiles = @($artwork)} | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $manualJob -Encoding ASCII
-$userFiles = Get-FileHash -LiteralPath $settings,$job,$markedJob,$ledJob,$manualJob,$source
+$canvasJob = Join-Path $work 'Shared canvas.artboard-job'
+$second = Join-Path $work 'Second artwork.png'
+Copy-Item -LiteralPath $source -Destination $second
+$artwork.canvas_position = @(-12.5, 44)
+$artwork.export_mode = 'PDF Preserve'
+$other = @{
+    file_path = $second; output_name = 'Second'; panel_widths = '60 40'; height_mm = '45'
+    selected = $false; export_format = 'TIFF'; canvas_position = @(115, -9.25)
+}
+@{version = 3; profiles = @($artwork, $other)} | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $canvasJob -Encoding ASCII
+$userFiles = Get-FileHash -LiteralPath $settings,$job,$markedJob,$ledJob,$manualJob,$source,$second,$canvasJob
 $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010'
 $portable = Get-Item -LiteralPath (Join-Path $PackageDirectory 'ArtboardCutter.exe')
 $version = $portable.VersionInfo.ProductVersion
 $setup = Get-Item -LiteralPath (Join-Path $PackageDirectory "ArtboardCutter-$version-Setup.exe")
 if ($setup.VersionInfo.ProductVersion.TrimEnd(' ') -ne $version) { throw 'Wrong installer version.' }
 $portableHash = (Get-FileHash -LiteralPath $portable.FullName).Hash
-$previous = '1.4.0'
+$previous = '1.5.0'
 if ([version]$version -le [version]$previous) { throw 'The upgrade candidate must be newer than the baseline.' }
-$previousHash = '5ACEFC928E8887E28EC21B9A4DC68550038154EE69AB681173D497D7B0D15113'
+$previousHash = 'DD4D26553F286AF7F3C8656B7D6C124CA3AE66170F2FA0CF7913E673F04D86C0'
+$previousIcon = '666AA6BFB37C16E6969F249610EF983C46B649939AF0A7E062EFBD8B7B402F98'
 $previousSetup = Join-Path $work "ArtboardCutter-$previous-Setup.exe"
 $downloads = @{
-    "ArtboardCutter-$previous-Setup.exe" = '3F87B0DC998448EB8E6B8E10A93977C914B783EFD62C9797F631768B42B007FD'
-    "ArtboardCutter-$previous-Licenses.zip" = '558E8592EF4A12CEE24157C564E92598E4A662F4A469CFB3B3DDCC1A37A5BAE0'
+    "ArtboardCutter-$previous-Setup.exe" = '6E1A67949AAC80213A85404391939ADC709B18AE41186A0BDE0D1AA25B1A459F'
+    "ArtboardCutter-$previous-Licenses.zip" = 'C841C73674B022F812AAB412753D913D1916E5171BD8A618D43CE21E9AD491CB'
 }
 $ProgressPreference = 'SilentlyContinue'
 foreach ($name in $downloads.Keys) {
@@ -156,14 +167,27 @@ function Test-JobLaunch($exe, $document, [bool]$associated) {
         if (!$snapshot -or @($snapshot).Count -ne 1) { throw "No unique loaded queue for $document" }
         $queue = Get-Content -LiteralPath $snapshot.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
         $row = $queue.profiles[0]
-        if ($queue.profiles.Count -ne 1 -or $row.file_path -ne $source -or $row.panel_widths -ne '50 50' -or
+        $count = if ($document -eq $canvasJob) { 2 } else { 1 }
+        if ($queue.profiles.Count -ne $count -or $row.file_path -ne $source -or !$row.selected -or $row.panel_widths -ne '50 50' -or
             $row.overlap_marks -ne ($document -ne $job) -or
             ($row.overlap_marks -and $row.overlap_mark_opacity -ne '37')) { throw "Wrong queue for $document" }
         if ($document -eq $ledJob -and ($queue.version -ne 3 -or $row.cuts.screen.width -ne 60 -or
             $row.cuts.screen.anchor -ne 4)) { throw 'Lost the LED opening.' }
         if ($document -eq $manualJob -and ($queue.version -ne 3 -or $row.cuts.pieces.Count -ne 3 -or
             $row.cuts.pieces[2].y -ne 35 -or $row.cuts.pieces[2].anchor -ne 8)) { throw 'Lost the Manual layout.' }
-        $window = [InstallerTest.Window]::FindWindow([NullString]::Value, 'Artboard Cutter')
+        if ($document -eq $canvasJob) {
+            $otherRow = $queue.profiles[1]
+            # The viewport recenters the scene on load. Test the actual offset between the two boards.
+            if ($row.canvas_position.Count -ne 2 -or $otherRow.canvas_position.Count -ne 2 -or
+                ($otherRow.canvas_position[0] - $row.canvas_position[0]) -ne 127.5 -or
+                ($otherRow.canvas_position[1] - $row.canvas_position[1]) -ne -53.25 -or
+                $otherRow.file_path -ne $second -or $otherRow.selected -ne $false -or
+                !$row.preserve_vectors -or $otherRow.export_format -ne 'TIFF' -or
+                $row.cuts.pieces.Count -ne 3) { throw 'Lost canvas positions, selection, layout or formats.' }
+        }
+        # Keep the script ASCII compatible with Windows PowerShell 5.1.
+        $title = [IO.Path]::GetFileName($document) + ' ' + [char]0x2014 + ' Artboard Cutter'
+        $window = [InstallerTest.Window]::FindWindow([NullString]::Value, $title)
         [uint32]$ownerId = 0
         if (!$window -or ![InstallerTest.Window]::GetWindowThreadProcessId($window, [ref]$ownerId) -or
             (Get-Process -Id $ownerId).Path -ne $exe) { throw 'Unexpected owner of the application window.' }
@@ -241,7 +265,7 @@ function Assert-ShellArtwork($icon, $link, $label) {
             Start-Sleep -Milliseconds 250
         }
         if ($actual -ne $expectedImage) { throw "Stale $pixels px icon for $link after $label" }
-        if ($pixels -le 32) {
+        if ($pixels -le 32 -and $label -notlike 'previous*') {
             $portableIcon = [InstallerTest.ShellIcon]::Read($portable.FullName, $pixels, '')
             if ($portableIcon -ne $expectedImage) { throw "Wrong portable icon at $pixels px" }
         }
@@ -263,8 +287,9 @@ function Assert-Installed($dir, $expected, $hash, $hasDesktopIcon, $label) {
     if ([version]$expected -ge [version]'1.5.0') {
         $icon = $entry.GetValue('DisplayIcon')
         if (!(Test-Path -LiteralPath $icon -PathType Leaf)) { throw "Missing installed icon at '$icon'." }
-        if ((Get-FileHash -LiteralPath $icon).Hash -ne $ExpectedIconSHA256) { throw 'Wrong installed artwork.' }
-        $tag = $ExpectedIconSHA256.Substring(0,12)
+        $iconHash = if ($expected -eq $previous) { $previousIcon } else { $ExpectedIconSHA256 }
+        if ((Get-FileHash -LiteralPath $icon).Hash -ne $iconHash) { throw 'Wrong installed artwork.' }
+        $tag = $iconHash.Substring(0,12)
         if ($icon -ne "$dir\ArtboardCutter-$tag.ico") { throw "Icon path does not match the artwork at '$icon'." }
     }
     if ((Get-Item -LiteralPath $extension).GetValue('') -ne 'ArtboardCutter.Job' -or
@@ -330,9 +355,12 @@ Assert-Installed $defaultDir $previous $previousHash $true 'previous'
 $oldImage = [InstallerTest.ShellIcon]::Read($desktop, 48, "$proofDir\previous-desktop-48.png")
 Invoke-CheckedProcess $setup.FullName $flags -Installer
 Assert-Installed $defaultDir $version $portableHash $true 'upgrade'
-if ($oldImage -eq [InstallerTest.ShellIcon]::Read($desktop, 48, '')) { throw 'Desktop still shows the old icon.' }
-Write-Output 'PASS Windows replaced the cached desktop artwork during upgrade'
+if ($previousIcon -eq $ExpectedIconSHA256 -and $oldImage -ne [InstallerTest.ShellIcon]::Read($desktop, 48, '')) {
+    throw 'The cached shortcut changed despite identical icon artwork.'
+}
+Write-Output 'PASS Windows displays the approved desktop artwork after upgrade'
 Test-JobLaunch "$defaultDir\ArtboardCutter.exe" $ledJob $true
+Test-JobLaunch "$defaultDir\ArtboardCutter.exe" $canvasJob $true
 Test-Removal $defaultDir
 
 Write-Output "Install $previous at a custom path and decline the desktop shortcut"
@@ -349,5 +377,6 @@ Test-Removal $customDir
 Invoke-CheckedProcess $portable.FullName '--self-test'
 Test-JobLaunch $portable.FullName $markedJob $false
 Test-JobLaunch $portable.FullName $manualJob $false
+Test-JobLaunch $portable.FullName $canvasJob $false
 Assert-NotInstalled
 Write-Output 'PASS portable self-test with the installed application removed'

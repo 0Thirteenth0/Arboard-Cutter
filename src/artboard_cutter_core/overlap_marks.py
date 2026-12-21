@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .cuts import EPS, CutSheet
+from .cuts import CutSheet
 from .layout import PanelLayout
 from .units import mm_to_pt
 
@@ -44,28 +44,26 @@ def cut_ticks(sheet, bleed):
     top = sheet.content_top - sheet.outer_top
     height = sheet.content_bottom - sheet.content_top
     tick = mark_length_mm(bleed)
-    for side, runs in sheet.sides.items():
+    for side, edge in sheet.sides.items():
+        if not edge.neighbor_extra:
+            continue
         vertical = side in ("left", "right")
         size = height if vertical else sheet.width
         ends = ("top", "bottom") if vertical else ("left", "right")
-        for run in runs:
-            if not run.neighbor_extra:
+        center = edge.neighbor_extra
+        if side in ("bottom", "right"):
+            center = (sheet.width if vertical else height) - center
+        pos = (left if vertical else top) + center
+        # Extending the overlap across a gap does not create a new joint
+        # at an endpoint. Only real contacts at the perimeter get marks.
+        for at_end, perpendicular in enumerate(ends):
+            if perpendicular not in sheet.outer_sides:
                 continue
-            center = run.neighbor_extra
-            if side in ("bottom", "right"):
-                center = (sheet.width if vertical else height) - center
-            for at_end, perpendicular in enumerate(ends):
-                if perpendicular not in sheet.outer_sides:
-                    continue
-                if (size - run.end if at_end else run.start) > EPS:
-                    continue
-                if not any(s.start <= center <= s.end and s.neighbor_extra is None
-                           for s in sheet.sides[perpendicular]):
-                    continue
-                pos = (left if vertical else top) + center
-                a = (top if vertical else left) + (size + bleed if at_end else -bleed)
-                b = a - tick if at_end else a + tick
-                yield (pos, a, pos, b) if vertical else (a, pos, b, pos)
+            if not (edge.joined_end if at_end else edge.joined_start):
+                continue
+            a = (top if vertical else left) + (size + bleed if at_end else -bleed)
+            b = a - tick if at_end else a + tick
+            yield (pos, a, pos, b) if vertical else (a, pos, b, pos)
 
 
 def panel_marks(

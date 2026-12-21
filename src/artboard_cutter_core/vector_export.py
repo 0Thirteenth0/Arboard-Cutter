@@ -353,7 +353,7 @@ def _place_pdf_panel(page, source, index, width, height, trim, rotation, left, a
 
 def _verify_panel(
     path, name, size_pt, source, clip, log_cb, rotation=0, *,
-    trim, mark_stream: bytes | None = None, mark_opacity: int | None = None, expected_jpeg=None, sheet=None,
+    trim, mark_stream: bytes | None = None, mark_opacity: int | None = None, expected_jpeg=None,
 ) -> None:
     result = verify_pdf_output(
         path, expected_size_pt=size_pt, vector_probe=True, expected_mark_stream=mark_stream,
@@ -364,12 +364,7 @@ def _verify_panel(
         # A solid panel is valid if the entire source crop has that color.
         # The source was unrotated for placement in all modes.
         source_size = size_pt[::-1] if rotation % 180 else size_pt
-        blanks = []
-        if sheet and sheet.blanks:
-            local = fitz.Rect(0, 0, sheet.outer_width, sheet.outer_height)
-            to_source = _to_source(local, clip, rotation)
-            blanks = [fitz.Rect(rect) * to_source for rect in sheet.blanks]
-        expected = vector_probe_color(source, clip, source_size, blanks=blanks)
+        expected = vector_probe_color(source, clip, source_size)
         if expected is None or expected != result.uniform_rgb:
             raise RuntimeError(
                 f"Output verification failed for {name}: blank/uniform output does not match the source crop."
@@ -536,7 +531,7 @@ def export_artboards_vector_uniform(
                     _verify_panel(
                         outputs.stage_paths[idx], out_name, (w_t, h_t), working_doc[page_index], clip_src, log_cb, rotation,
                         trim=trim, mark_stream=mark_stream, mark_opacity=overlap_mark_opacity,
-                        expected_jpeg=spec, sheet=sheet,
+                        expected_jpeg=spec,
                     )
 
                 if log_cb:

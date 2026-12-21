@@ -6,8 +6,14 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QButtonGroup, QFileDialog, QSizePolicy, QStackedWidget
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFileDialog,
+    QListWidget,
+    QSizePolicy,
+    QStackedWidget,
+)
 
 from src.artboard_cutter_core.batch import export_options, validate_profile
 from src.artboard_cutter_core.color_management import ICC_MODES, RENDERING_INTENTS
@@ -64,6 +70,12 @@ def measurements(profile):
     return {name: getattr(profile, name) for name in EDIT_FIELDS}
 
 
+def format_index(profile):
+    if is_pdf_preserve_mode(profile.export_mode):
+        return 0
+    return {"PDF": 1, "TIFF": 2, "TIF": 2, "JPG": 3, "JPEG": 3}[profile.export_format.upper()]
+
+
 def mark_feedback(options, canvas):
     """Do not show registration strokes that would cross the raster trim boundary."""
     if not options.overlap_marks:
@@ -102,7 +114,7 @@ class Editor:
         scroll = Inspector()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        controls = box("inspector", vertical=True, margins=(17, 12, 17, 14), spacing=9)
+        controls = box("inspector", vertical=True, margins=(8, 9, 8, 10), spacing=6)
         scroll.setWidget(controls)
         self.pages.addWidget(scroll)
         return controls.layout()
@@ -111,23 +123,23 @@ class Editor:
         panel = box("inspector", vertical=True, spacing=0)
         self.pages = QStackedWidget()
         self.page_tabs = QButtonGroup(self)
-        tabs = box(margins=(12, 0, 12, 0), spacing=4)
-        for i, name in enumerate(("Layout", "Output")):
+        tabs = box(margins=(4, 0, 4, 0), spacing=3)
+        for i, name in enumerate(("Layout", "Output", "Pieces")):
             tab = self.button(name, f"Show {name.lower()} settings", partial(self.pages.setCurrentIndex, i),
                               kind="tab")
             tab.setCheckable(True)
-            tab.setFixedSize(94, 46)
+            tab.setFixedHeight(34)
             self.page_tabs.addButton(tab, i)
-            tabs.layout().addWidget(tab)
-        tabs.layout().addStretch()
+            tabs.layout().addWidget(tab, 1)
         panel.layout().addWidget(tabs)
-        panel.layout().addWidget(line())
+        self.separator = line()
+        panel.layout().addWidget(self.separator)
         panel.layout().addWidget(self.pages, 1)
         self.pages.currentChanged.connect(lambda i: self.page_tabs.button(i).setChecked(True))
         form = self._inspector_page()
         self.piece_editor = PieceInspector(self)
         form.addWidget(self.piece_editor.tabs)
-        self.vertical_controls = box(vertical=True, spacing=10)
+        self.vertical_controls = box(vertical=True, spacing=6)
         form.addWidget(self.vertical_controls)
         reset = self.button("", "Reset dimensions to original size", self.reset, "reset")
         vertical = self.vertical_controls.layout()
@@ -198,10 +210,10 @@ class Editor:
         form.addWidget(label("Export format", "heading"))
         formats = ["Lossless PDF", "Raster PDF", "TIFF", "JPG"]
         self.mode = Choice(formats, "Export format")
+        self.mode.setPlaceholderText("Mixed formats")
         self.mode.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.output_format = Choice(formats, "Output format")
-        self.output_format.currentIndexChanged.connect(self.mode.setCurrentIndex)
-        self.mode.currentIndexChanged.connect(self.output_format.setCurrentIndex)
+        self.output_format.currentIndexChanged.connect(partial(self._mode, inspector=True))
         self.mode.currentIndexChanged.connect(self._mode)
         form.addWidget(self.output_format)
         self.dpi = self._field("dpi", "")
@@ -237,7 +249,29 @@ class Editor:
         self.refresh_presets()
         form.addStretch()
         self._show_mode()
+        self.piece_list = QListWidget()
+        self.piece_list.setAccessibleName("Print pieces including bleed and overlap")
+        self.piece_list.setUniformItemSizes(True)
+        self.pages.addWidget(self.piece_list)
+        self.piece_list.currentRowChanged.connect(self.drawer.proofs._pick)
+        self.canvas.previewChanged.connect(self._refresh_pieces)
+        self.canvas.proofChanged.connect(self._select_piece)
+        self.pages.currentChanged.connect(self._refresh_pieces)
         return panel
+
+    def _select_piece(self, index):
+        if self.pages.currentIndex() == 2:
+            with QSignalBlocker(self.piece_list):
+                self.piece_list.setCurrentRow(index)
+
+    def _refresh_pieces(self):
+        if self.pages.currentIndex() != 2:
+            return
+        strip = self.drawer.proofs
+        with QSignalBlocker(self.piece_list):
+            self.piece_list.clear()
+            self.piece_list.addItems([f"{name}    {strip.dimensions(i)}" for i, name in enumerate(strip.names)])
+        self._select_piece(self.canvas.proof_index)
 
     def choose_icc(self):
         filename, _ = QFileDialog.getOpenFileName(self, "Select output profile", self.icc_path.text(),
@@ -355,6 +389,22 @@ class Editor:
         self._show_widths(update_total=False)
         self._refresh(edited=True)
 
+    def _remember_layout(self):
+        p = self.profile
+        self._before_drag = (self.active, p.panel_widths, p.cuts, self.piece_editor.index,
+                             p.output_status, p.validation_state)
+
+    def _restore_layout(self):
+        key, widths, cuts, index, status, validation = self._before_drag
+        if key == self.active and not self.busy:
+            p = self.profile
+            p.panel_widths, p.cuts = widths, cuts
+            p.output_status, p.validation_state = status, validation
+            self.piece_editor.index = index
+            self.tree.refresh(key)
+            self._sync()
+            self.schedule_recovery()
+
     def _drag_widths(self, widths):
         if not self.profile or self.busy:
             return
@@ -364,20 +414,47 @@ class Editor:
         self._show_widths()
         self._refresh(edited=True)
 
-    def _mode(self, index):
-        if self._syncing or not self.profile or self.busy:
+    def _selection_format(self):
+        indices = {format_index(self.profiles[k]) for k in self.tree.checked}
+        if not indices:
+            indices.add(format_index(self.profile) if self.profile else 0)
+        with QSignalBlocker(self.mode):
+            self.mode.setCurrentIndex(next(iter(indices)) if len(indices) == 1 else -1)
+        self.mode.setToolTip("Change format for all selected artboards" if self.tree.checked
+                             else "Change format for the active artwork")
+
+    def _mode(self, index, *, inspector=False):
+        if self._syncing or not self.profile or self.busy or index < 0:
             return
-        if index:
+        # The inspector edits its named artwork. The footer follows the print
+        # selection even when a different file-list row has keyboard focus.
+        keys = {self.active} if inspector or not self.tree.checked else self.tree.checked
+        if index and self.active in keys:
             self.pages.setCurrentIndex(1)
-        self.profile.export_mode = "PDF Preserve" if index == 0 else "Raster"
         fmt = ("PDF", "PDF", "TIFF", "JPG")[index]
-        self.profile.export_format = fmt
-        if index:
-            self.profile.raster_export_format = fmt
-        self.profile.apply_export_mode_rules()
-        self._show_mode()
-        self._refresh(edited=True)
-        self._commit()
+        for key in keys:
+            p = self.profiles[key]
+            if format_index(p) == index:
+                continue
+            if key not in self.history:
+                self.history[key] = History(measurements(p))
+            p.export_mode = "PDF Preserve" if index == 0 else "Raster"
+            p.export_format = fmt
+            if index:
+                p.raster_export_format = fmt
+            p.apply_export_mode_rules()
+            p.mark_edited()
+            self.tree.refresh(key)
+            if key != self.active:
+                self._commit_profile(key)
+        self._selection_format()
+        if self.active in keys:
+            with QSignalBlocker(self.output_format):
+                self.output_format.setCurrentIndex(index)
+            self._show_mode()
+            self._refresh()
+            self._commit()
+        self.schedule_recovery()
 
     def _slide(self, value):
         if not self._syncing:
@@ -423,15 +500,15 @@ class Editor:
             self.icc.setCurrentText(p.icc_mode)
             self.icc_path.setText(p.icc_profile_path)
             self.intent.setCurrentText(p.rendering_intent)
-            index = {"PDF": 1, "TIFF": 2, "TIF": 2, "JPG": 3, "JPEG": 3}[p.export_format.upper()]
-            self.mode.setCurrentIndex(0 if is_pdf_preserve_mode(p.export_mode) else index)
+            self.output_format.setCurrentIndex(format_index(p))
+            self._selection_format()
             self._show_mode()
         finally:
             self._syncing = False
         self._refresh(edited=edited)
 
     def _show_mode(self):
-        lossless = self.mode.currentIndex() == 0
+        lossless = self.output_format.currentIndex() == 0
         self.raster.setVisible(not lossless)
         self.mode_note.setVisible(lossless)
         self.icc_mode_row.setVisible(not lossless)
@@ -493,11 +570,13 @@ class Editor:
             p = self.profiles[key]
             if counts and p.pending_panel_count is not None:
                 self.tree.select_key(key)
+                self.pages.setCurrentIndex(0)
                 self.count.setFocus()
                 self.warn("Check panel count", f"{p.file_name} has an unapplied panel count. Use Set or Enter.")
                 return False
             if key in self.invalid_totals:
                 self.tree.select_key(key)
+                self.pages.setCurrentIndex(0)
                 self.total.setFocus()
                 self.warn("Check dimensions", f"Enter a valid total width for {p.file_name}.")
                 return False
@@ -506,14 +585,18 @@ class Editor:
     def _commit(self):
         if self._syncing or not self._valid or self.busy or not self.profile:
             return
-        state = self.history[self.active]
-        current = measurements(self.profile)
+        self._commit_profile(self.active)
+
+    def _commit_profile(self, key):
+        state = self.history[key]
+        current = measurements(self.profiles[key])
         if current != state.committed:
             state.undo.append(state.committed)
             state.undo = state.undo[-60:]
             state.redo.clear()
             state.committed = current
-            self._enable()
+            if key == self.active:
+                self._enable()
 
     def _history(self, direction):
         if not self.profile or self.busy:

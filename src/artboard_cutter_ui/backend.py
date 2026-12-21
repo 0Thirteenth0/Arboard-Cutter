@@ -74,7 +74,7 @@ def _native_image(path: Path, page: int):
 
 
 def load_document(path: Path, page: int = 0, *, preview_only=False, cancelled=None,
-                  sample_layout=False) -> Document:
+                  sample_layout=False, max_pixels=1600) -> Document:
     """Load only the requested zero-based page, using the production print appearance."""
     path = path.expanduser().resolve(strict=True)
     if path.suffix.lower() not in {".pdf", ".ai", ".jpg", ".jpeg", ".png", ".tif", ".tiff"}:
@@ -90,7 +90,7 @@ def load_document(path: Path, page: int = 0, *, preview_only=False, cancelled=No
             checked_png_page(prepared.load_page(index), path, cancelled) as (source, _),
         ):
             info = SourcePage.from_page(revision, source, doc.page_count)
-            scale = preview_render_scale(max(source.rect.width, source.rect.height))
+            scale = preview_render_scale(max(source.rect.width, source.rect.height), max_pixels=max_pixels)
             pixmap = print_pixmap(source, matrix=fitz.Matrix(scale, scale), alpha=False)
             image = pixmap_to_pil(pixmap)
     lossless_error = ""

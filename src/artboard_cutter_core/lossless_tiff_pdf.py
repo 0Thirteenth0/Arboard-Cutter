@@ -115,7 +115,6 @@ class _PdfImageWriter:
         pixel_y0: int = 0,
         image_y_pt: float = 0,
         image_height_pt: float | None = None,
-        shape_clip: str = "",
     ):
         self._file = file
         self._offsets: dict[int, int] = {}
@@ -179,7 +178,6 @@ class _PdfImageWriter:
         clip = ""
         if margin_pt > 1e-8:
             clip = f"{margin_pt:.8f} 0 {page_width_pt - 2 * margin_pt:.8f} {page_height_pt:.8f} re W n\n"
-        clip += shape_clip
         height = page_height_pt if image_height_pt is None else image_height_pt - 1e-8
         matrix = pdf_image_matrix(image_width_pt - 1e-8, height, image_x_pt, y_pt=image_y_pt)
         self._content = f"q\n{clip}{matrix}\n/Im0 Do\nQ\n".encode("ascii") + commands
@@ -477,7 +475,6 @@ def export_lossless_image_pdf(
                             pixel_y0=pixel_y0,
                             image_y_pt=y1 - pixel_y1 * y_scale if cuts else 0,
                             image_height_pt=(pixel_y1 - pixel_y0) * y_scale if cuts else None,
-                            shape_clip=panel.pdf_clip() if cuts else "",
                             trim=panel.trim if cuts else finished_trim_box(
                                 panel_x1_pt - panel_x0_pt, target_height_pt, bleed_mm,
                                 first=panel.index == 1, last=panel.index == len(panel_layout),

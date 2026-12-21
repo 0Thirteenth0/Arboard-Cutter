@@ -12,7 +12,7 @@ from .color_management import ICC_MODES, RENDERING_INTENTS, normalize_icc_mode
 from .cuts import Cuts
 from .layout import panel_width_tokens
 from .modes import is_pdf_preserve_mode
-from .output_io import OutputPlan, protect_sources
+from .output_io import FileRevision, OutputPlan, protect_sources
 from .profiles import ArtworkProfile
 from .settings import default_app_data_dir
 
@@ -69,6 +69,7 @@ def save_job(
     *,
     pending_sources: Iterable[str | Path] = (),
     recovery_output_dir: str = "",
+    expected_revision: FileRevision | None = None,
 ) -> None:
     job_path = Path(path)
     if not profiles:
@@ -78,6 +79,8 @@ def save_job(
     if not is_job_file_path(job_path) or ":" in job_path.name:
         raise ValueError("Save the job as an .artboard-job or .artboard-job.json file.")
     plan = OutputPlan.capture([job_path], cleanup_stale=False)
+    if expected_revision is not None and plan.existing != (expected_revision,):
+        raise ValueError("The job changed on disk or was removed. Use Save As to save a separate copy.")
     sources = {Path(profile.file_path) for profile in profiles}
     sources.update(map(Path, pending_sources))
     protect_sources([plan], sources)
@@ -176,6 +179,12 @@ def _load_profiles(payload: dict) -> list[ArtworkProfile]:
             if not isinstance(item, dict):
                 raise TypeError("profile must be a JSON object")
             values = {key: value for key, value in item.items() if key in allowed}
+            position = values.get("canvas_position")
+            if position is not None:
+                if (not isinstance(position, list) or len(position) != 2
+                        or any(type(n) not in (int, float) or not abs(n) <= 1e12 for n in position)):
+                    raise ValueError("Invalid canvas position.")
+                values["canvas_position"] = tuple(position)
             if values.get("cuts") is not None:
                 if payload["version"] < JOB_FILE_VERSION:
                     raise ValueError("Two-dimensional cuts require a version 3 job.")

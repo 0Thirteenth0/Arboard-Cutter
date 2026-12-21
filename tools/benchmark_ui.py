@@ -289,6 +289,10 @@ def benchmark(ui, width, height, count):
             lambda height: ui.set_height(str(height)), lambda height: float(ui.profile.height_mm) == height)
     ui.set_height("1500")
     ui.pump()
+    if hasattr(ui.canvas, "focus_artboard"):
+        ui.window.show_inspector(True)
+        ui.canvas.focus_artboard()
+        ui.pump()
     x, y = round(ui.seam_x()), ui.canvas_size()[1] // 2
     ui.drag("press", x, y)
     ui.pump()

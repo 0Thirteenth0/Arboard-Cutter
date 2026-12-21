@@ -42,6 +42,9 @@ def _dispatch(action, args, cancelled, publish):
 
     if action == "preview":
         return load_document(*args, preview_only=True, cancelled=cancelled)
+    if action == "thumbnail":
+        path, page, edge = args
+        return load_document(path, page, preview_only=True, cancelled=cancelled, max_pixels=edge).image
     if action == "import":
         path, values = args
         return create_artwork_profiles(path, **values)

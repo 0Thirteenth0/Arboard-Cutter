@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.6.3]
+
+### Added
+
+- Preview multiple artboards together, move them as a group and save their arrangement. Click an artboard to open its floating inspector. Shift-click or Shift-drag to add to the selection.
+- Export the blue-outlined artboards. Keep mixed formats or change the selection together. Preflight lists artboard counts by format.
+- Save in place with Shift+S or Ctrl+S. Use Ctrl+Shift+S for Save As. First saves and Save As open in the output folder.
+
+### Fixed
+
+- Keep continuous artwork along the full overlap side of LED and Manual pieces, including edges beside openings.
+- Restore the original layout when cancelling a drag. Finish pending imports before selecting all, and block export during an unfinished selection.
+- Clear missing artwork from the preview and protect saved jobs against changes from another window.
+
 ## [1.5.0]
 
 ### Changed

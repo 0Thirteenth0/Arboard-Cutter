@@ -184,6 +184,63 @@ def move(canvas, event):
     )
 
 
+def draw_sheets(painter, box, scale, sheets, guides, labels=()):
+    """Use the same complete print rectangles for overview and detailed guides."""
+    painter.save()
+    dim = QPainterPath()
+    dim.addRect(box)
+    # Shade only artwork absent from every sheet. Winding fill keeps the
+    # intersection of two overlapping sheets visible across a joint.
+    printed = QPainterPath()
+    printed.setFillRule(Qt.FillRule.WindingFill)
+    for sheet in sheets:
+        printed.addRect(QRectF(box.left() + sheet.outer_left * scale,
+                               box.top() + sheet.outer_top * scale,
+                               sheet.outer_width * scale, sheet.outer_height * scale))
+    dim = dim.subtracted(printed)
+    painter.fillPath(dim, QColor(9, 16, 26, 196))
+    if not guides:
+        painter.restore()
+        return dim
+    painter.fillPath(dim, QBrush(QColor(195, 222, 240, 26), Qt.BrushStyle.BDiagPattern))
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    font = painter.font()
+    font.setBold(True)
+    painter.setFont(font)
+    for i, sheet in enumerate(sheets):
+        frame = QRectF(box.left() + sheet.content_left * scale, box.top() + sheet.content_top * scale,
+                       sheet.width * scale, (sheet.content_bottom - sheet.content_top) * scale)
+        for side, edge in sheet.sides.items():
+            depth = edge.extra * scale
+            if not depth:
+                continue
+            if side in ("left", "right"):
+                x = frame.left() - depth if side == "left" else frame.right()
+                band = QRectF(x, frame.top(), depth, frame.height())
+            else:
+                y = frame.top() - depth if side == "top" else frame.bottom()
+                band = QRectF(frame.left(), y, frame.width(), depth)
+            if edge.neighbor_extra is not None:
+                painter.fillRect(band, QColor(108, 206, 255, 102))
+            else:
+                painter.setPen(QPen(QColor(255, 255, 255, 175), 1, Qt.PenStyle.DashLine))
+                start = band.topLeft() if side in ("left", "top") else band.bottomRight()
+                end = band.topRight() if side in ("right", "top") else band.bottomLeft()
+                painter.drawLine(start, end)
+        painter.setPen(QPen(QColor(255, 255, 255, 195), 1))
+        painter.drawRect(frame)
+        if labels and frame.width() > 44 and frame.height() > 32:
+            text = labels[i]
+            width = painter.fontMetrics().horizontalAdvance(text) + 14
+            if width <= frame.width() - 10:
+                badge = QRectF(frame.x() + 6, frame.y() + 6, width, 21)
+                painter.fillRect(badge, QColor(12, 22, 35, 195))
+                painter.setPen(Qt.GlobalColor.white)
+                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
+    painter.restore()
+    return dim
+
+
 def draw(canvas, painter, box):
     opts, scale = canvas.options, canvas.scale
     cuts = opts.cuts
@@ -197,63 +254,12 @@ def draw(canvas, painter, box):
             origin.x() + piece.x * scale, origin.y() + piece.y * scale, piece.width * scale, piece.height * scale
         )
 
-    painter.save()
-    dim = QPainterPath()
-    dim.addRect(box)
-    for piece in pieces:
-        dim.addRect(rect(piece))
-    painter.fillPath(dim, QColor(9, 16, 26, 196))
+    dim = draw_sheets(painter, box, scale, canvas.panels, canvas.guides, panel_labels(pieces))
     if not canvas.guides:
-        painter.restore()
         return
-    painter.fillPath(dim, QBrush(QColor(195, 222, 240, 26), Qt.BrushStyle.BDiagPattern))
+    painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     font = painter.font()
-    font.setBold(True)
-    painter.setFont(font)
-    labels = panel_labels(pieces)
-    for item, name, sheet in zip(pieces, labels, canvas.panels):
-        frame = rect(item)
-        # Bright extensions only along the actual joints. Dashes mark exposed bleed.
-        for side, runs in sheet.sides.items():
-            for run in runs:
-                length = (run.end - run.start) * scale
-                depth = run.extra * scale
-                vertical = side in ("left", "right")
-                if vertical:
-                    x = frame.left() - depth if side == "left" else frame.right()
-                    band = QRectF(x, frame.top() + run.start * scale, depth, length)
-                else:
-                    y = frame.top() - depth if side == "top" else frame.bottom()
-                    band = QRectF(frame.left() + run.start * scale, y, length, depth)
-                if run.neighbor_extra is not None:
-                    painter.fillRect(band, QColor(108, 206, 255, 102))
-                elif depth:
-                    painter.setPen(QPen(QColor(255, 255, 255, 175), 1, Qt.PenStyle.DashLine))
-                    painter.drawLine(
-                        {
-                            "left": band.topLeft,
-                            "top": band.topLeft,
-                            "right": band.topRight,
-                            "bottom": band.bottomLeft,
-                        }[side](),
-                        {
-                            "left": band.bottomLeft,
-                            "top": band.topRight,
-                            "right": band.bottomRight,
-                            "bottom": band.bottomRight,
-                        }[side](),
-                    )
-        painter.setPen(QPen(QColor(255, 255, 255, 195), 1))
-        painter.drawRect(frame)
-        if frame.width() > 44 and frame.height() > 32:
-            text = name
-            width = painter.fontMetrics().horizontalAdvance(text) + 14
-            if width <= frame.width() - 10:
-                badge = QRectF(frame.x() + 6, frame.y() + 6, width, 21)
-                painter.fillRect(badge, QColor(12, 22, 35, 195))
-                painter.setPen(Qt.GlobalColor.white)
-                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
     active = cuts.screen or pieces[min(canvas.selected, len(pieces) - 1)]
     r = rect(active)
     font.setBold(False)
@@ -273,6 +279,9 @@ def draw(canvas, painter, box):
         if dim.contains(caption):
             painter.setPen(QColor("#e5f4ff"))
             painter.drawText(caption, Qt.AlignmentFlag.AlignCenter, "No print")
+    if not canvas.inspector_open:
+        painter.restore()
+        return
     painter.setPen(QPen(QColor("#77dcff"), 2))
     painter.drawRect(r)
     painter.setBrush(QColor("#c9f5ff"))

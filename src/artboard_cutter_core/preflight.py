@@ -182,7 +182,7 @@ def estimate_export_job(
             marks = panel_marks(layout, i, bleed_mm, enabled=marks_active)
             if marks:
                 boxes = cut_boxes(panel, grid, effective, marks, jpeg=fmt in ("jpg", "jpeg"))
-                if len(boxes) - len(panel.blanks) < len(marks.segments)*2:
+                if len(boxes) < len(marks.segments)*2:
                     warnings.append("Some overlap marks will be skipped. Increase bleed or DPI to protect the trim.")
                     break
     if pixel_layout and len(grids) > 1 and effective > 0 and not cuts:

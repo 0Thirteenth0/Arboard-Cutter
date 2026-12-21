@@ -216,7 +216,7 @@ class PrintTests(DesktopCase):
         self.assertEqual([p.width for p in w.canvas.panels], [18, 18])
         self.assertEqual(w.canvas.image.pixelColor(5, 5).getRgb()[:3], (210, 80, 40))
         self.assertFalse(self.out.exists())
-        self.assertIn("2 panels", w.run.text())
+        self.assertIn("2 panels", w.run.toolTip())
         w.confirm = lambda title, text: True
         w.export()
         self.wait()

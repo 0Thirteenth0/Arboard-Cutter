@@ -92,7 +92,13 @@ class WorkspaceTests(DesktopCase):
         w.resize(720, 450)
         w.move(area.x() + 10, area.y() + 10)
         self.app.processEvents()
-        origin, size = w.pos(), w.size()
+        # Offscreen Qt can expose a 400 x 400 logical desktop at 200%.
+        # The original size and position must be restored wherever they fit.
+        size = w.size()
+        size.setWidth(min(size.width(), area.width() - 18))
+        size.setHeight(min(size.height(), area.height() - 44))
+        origin = QPoint(min(w.x(), area.x() + area.width() - 18 - size.width()),
+                        min(w.y(), area.y() + area.height() - 44 - size.height()))
         for maximize in (False, True):
             if maximize:
                 w.showMaximized()
@@ -199,6 +205,7 @@ class WorkspaceTests(DesktopCase):
     def test_long_paths_and_queue_controls_fit_on_small_work_areas(self):
         w = self.w
         self.queue(self.row(output_name="Mural " * 24))
+        w.toggle_inspector.click()
         w.set_directory(Path("C:/") / ("Long output directory " * 14))
         area = w.screen().availableGeometry()
         for width, height in ((720, 450), (760, 540), (850, 660), (1136, 690), (1280, 880)):
@@ -242,6 +249,7 @@ class WorkspaceTests(DesktopCase):
     def test_raster_pdf_preset_overrides_remembered_raster_format_in_preserve_mode(self):
         w = self.w
         self.queue(self.row(export_format="TIFF", raster_export_format="TIFF"))
+        w.toggle_inspector.click()
         w.mode.setCurrentText("Raster PDF")
         with patch("src.artboard_cutter_ui.session.QInputDialog.getText", return_value=("PDF", True)):
             w.save_preset()

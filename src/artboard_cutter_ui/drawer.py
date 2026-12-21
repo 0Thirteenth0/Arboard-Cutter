@@ -16,6 +16,7 @@ class Drawer(QFrame):
         self.setMinimumWidth(0)
         self.panel = "proofs"
         self.explicit = None
+        self.auto_proofs = False
         self.short = False
         self.expanded = False
         self._fold_style = None
@@ -45,8 +46,8 @@ class Drawer(QFrame):
         for tab in (self.proof_tab, self.queue_tab, self.log_tab):
             tab.setCheckable(True)
             tab.setFixedHeight(44)
-        self.all_button = button("Check all", "Check every job", lambda: self.tree.check(self.tree.profiles, True))
-        self.none_button = button("None", "Uncheck every job", lambda: self.tree.check(self.tree.profiles, False))
+        self.all_button = button("Select all", "Select all artboards   Ctrl+A", studio.select_all_boards)
+        self.none_button = button("None", "Clear export selection", lambda: studio.select_artboard(False))
         self.remove = button("Remove", "Remove highlighted rows", studio.remove_selected)
         self.more = button("More", "Queue actions", self._commands)
         self.open_logs = button("Open logs folder", "Show persistent logs", studio.open_logs)
@@ -72,13 +73,13 @@ class Drawer(QFrame):
         menu.addAction("Restore preview" if self.expanded else "Expand queue", self.expand)
         menu.addSeparator()
         for name, callback in (
-            ("Check all", lambda: tree.check(tree.profiles, True)),
-            ("Uncheck all", lambda: tree.check(tree.profiles, False)),
-            ("Check selected", lambda: tree.check(tree.selected_keys(), True)),
-            ("Uncheck selected", lambda: tree.check(tree.selected_keys(), False)),
+            ("Select all    Ctrl+A", w.select_all_boards),
+            ("Clear selection", lambda: w.select_artboard(False)),
+            ("Add highlighted rows to export", lambda: tree.check(tree.selected_keys(), True)),
+            ("Exclude highlighted rows", lambda: tree.check(tree.selected_keys(), False)),
             ("Rename    F2", lambda: w.rename(w.active) if w.active else None),
             ("Get Illustrator names", lambda: w.fetch_names()),
-            ("Remove selected", w.remove_selected),
+            ("Remove highlighted rows", w.remove_selected),
             ("Clear queue", w.clear),
         ):
             menu.addAction(name, callback)
@@ -94,7 +95,7 @@ class Drawer(QFrame):
             self._fit()
 
     def update_count(self):
-        self.queue_tab.setToolTip(f"{len(self.tree.checked)} of {len(self.tree.profiles)} jobs checked for export")
+        self.queue_tab.setToolTip(f"{len(self.tree.checked)} of {len(self.tree.profiles)} artboards selected for export")
         self._fit()
 
     def expand(self):
@@ -108,9 +109,10 @@ class Drawer(QFrame):
             button.setEnabled(idle)
 
     def auto_open(self):
+        # Selecting the only artboard must not resize it underneath the pointer.
+        self.auto_proofs = len(self.tree.profiles) == 1 and bool(self.tree.checked)
         if self.explicit is None:
-            single = len(self.tree.profiles) == 1 and bool(self.tree.checked)
-            self.show_panel("proofs" if single else "queue", auto=True)
+            self.show_panel("proofs", auto=True)
 
     def toggle(self, panel):
         self.show_panel(None if self.panel == panel and not self.pages.isHidden() else panel)
@@ -130,7 +132,8 @@ class Drawer(QFrame):
         self._fit()
 
     def _fit(self):
-        visible = self.explicit if self.explicit is not None else (bool(self.tree.profiles) and not self.short)
+        visible = self.explicit if self.explicit is not None else (
+            len(self.tree.profiles) == 1 and self.auto_proofs and not self.short)
         queue = self.panel == "queue"
         self.pages.setVisible(visible)
         proofs = self.panel == "proofs"
@@ -139,8 +142,8 @@ class Drawer(QFrame):
         self.queue_tab.setChecked(visible and queue)
         self.log_tab.setChecked(visible and self.panel == "log")
         self.proof_tab.setText(f"{'Print pieces' if wide else 'Pieces'}  {len(self.proofs.names)}")
-        count = f"{len(self.tree.checked)}/{len(self.tree.profiles)}" if wide else str(len(self.tree.profiles))
-        self.queue_tab.setText(f"{'File queue' if wide else 'Queue'}  {count}")
+        count = f"{len(self.tree.checked)}/{len(self.tree.profiles)}"
+        self.queue_tab.setText(f"{'File list' if wide else 'Queue'}  {count}")
         self.log_tab.setText("Activity log" if wide else "Log")
         jobs = queue and bool(self.tree.profiles)
         self.all_button.setVisible(jobs and self.width() > 804)

@@ -41,12 +41,26 @@ class GeometryTests(unittest.TestCase):
         sheets = layout()
         self.assertEqual(sheets, layout(Cuts(pieces=pieces)))
         self.assertEqual([(p.outer_left, p.outer_top, p.outer_right, p.outer_bottom) for p in sheets], CROPS)
-        self.assertEqual(sheets[0].blanks, ((26, 18, 28, 48),))
-        self.assertEqual(sheets[3].blanks, ((0, 18, 2, 48),))
-        self.assertEqual([s.extra for s in sheets[0].sides["right"]], [5, 3, 5])
-        self.assertEqual([s.extra for s in layout(bleed=7)[0].sides["right"]], [5, 7, 5])
-        self.assertEqual([s.extra for s in layout(method="left")[0].sides["right"]], [0, 3, 0])
-        self.assertEqual([s.extra for s in layout(method="left")[3].sides["left"]], [10, 3, 10])
+        for cuts in (LED, Cuts(pieces=pieces)):
+            for bleed in (0, 3, 7):
+                for method, a, b in (("shared", 5, 5), ("left", 0, 10)):
+                    left, top, bottom, right = layout(cuts, method, bleed)
+                    self.assertEqual(left.sides["right"].extra, a)
+                    self.assertEqual(right.sides["left"].extra, b)
+                    self.assertEqual(left.outer_width, bleed + 20 + a)
+                    self.assertEqual(right.outer_width, bleed + 24 + b)
+                    self.assertEqual(top.sides["bottom"].extra, bleed)
+                    self.assertEqual(bottom.sides["top"].extra, bleed)
+                    self.assertIsNone(top.sides["bottom"].neighbor_extra)
+                    self.assertIsNone(bottom.sides["top"].neighbor_extra)
+
+    def test_partial_contact_extends_full_side_but_marks_only_actual_seam_ends(self):
+        for start, count in ((0, 1), (15, 0), (36, 1)):
+            cuts = Cuts(pieces=(Piece(0, 0, 20, 66), Piece(20, start, 50, 30, 2)))
+            sheets = layout(cuts, bleed=7)
+            self.assertEqual(sheets[0].outer_width, 32)
+            marks = panel_marks(sheets, 0, 7, enabled=True)
+            self.assertEqual(len(marks.segments) if marks else 0, count)
 
     def test_only_joins_reaching_the_full_artwork_perimeter_get_marks(self):
         for cuts in (LED, Cuts(pieces=LED.leaves(94, 66))):
@@ -120,14 +134,9 @@ class OutputTests(unittest.TestCase):
 
     def expected(self, i):
         l, t, r, b = (v * 5 for v in CROPS[i])
-        rgb = self.rgb[t:b, l:r].copy()
-        if i == 0:
-            rgb[90:240, -10:] = 255
-        if i == 3:
-            rgb[90:240, :10] = 255
-        return rgb
+        return self.rgb[t:b, l:r]
 
-    def test_white_pdf_panel_with_ink_only_inside_discarded_strip(self):
+    def test_vector_ink_in_allowance_facing_opening_survives(self):
         path = self.root / "masked.pdf"
         with fitz.open() as doc:
             page = doc.new_page(width=mm_to_pt(100), height=mm_to_pt(72))
@@ -139,8 +148,26 @@ class OutputTests(unittest.TestCase):
             outputs = process_file(path, options).output_paths
             self.assertEqual(len(outputs), 4)
             with fitz.open(outputs[0]) as left, fitz.open(outputs[1]) as top:
-                self.assertTrue(left[0].get_pixmap().is_unicolor)
+                self.assertFalse(left[0].get_pixmap().is_unicolor)
                 self.assertFalse(top[0].get_pixmap().is_unicolor)
+
+    def test_manual_partial_joins_keep_source_ink_across_both_horizontal_edges(self):
+        # Full-width pieces above and below an opening, with narrow uprights.
+        # All numbers below include 3 mm of outer bleed on the input grid.
+        cuts = Cuts(pieces=(Piece(0, 0, 94, 15), Piece(0, 15, 20, 30, 2),
+                            Piece(70, 15, 24, 30, 3), Piece(0, 45, 94, 21, 4)))
+        for method, overlap, top_end, bottom_start in (
+            ("shared", 10, 23, 43), ("left", 10, 18, 38), ("shared", 2, 19, 47), ("left", 0, 18, 48)
+        ):
+            with self.subTest(method=method, overlap=overlap):
+                options = replace(self.options, cuts=cuts, overlap_mode=method, overlap_mm=overlap,
+                                  output_name=f"{method}-{overlap}", export_fmt="tif", preserve_vectors=False)
+                top, left, right, bottom = process_file(self.png, options).output_paths
+                np.testing.assert_array_equal(tifffile.imread(top), self.rgb[:top_end*5])
+                np.testing.assert_array_equal(tifffile.imread(bottom), self.rgb[bottom_start*5:])
+                row = (12 + (overlap if method == "left" else overlap // 2)) * 5
+                np.testing.assert_array_equal(tifffile.imread(left)[row], self.rgb[150, :26*5])
+                np.testing.assert_array_equal(tifffile.imread(right)[row], self.rgb[150, 70*5:])
 
     def test_vector_seams_without_overlap_keep_solid_colors_in_both_directions(self):
         for horizontal in (True, False):
@@ -230,21 +257,7 @@ class OutputTests(unittest.TestCase):
     def assert_render(self, rgb, i):
         expected = self.expected(i)
         self.assertEqual(rgb.shape, expected.shape)
-        # Readers antialias the path exactly on the boundary of the stepped notch.
-        # Allow partial coverage there only. A one-pixel shift of the cut must fail.
-        edge = np.zeros(rgb.shape[:2], dtype=bool)
-        if i in (0, 3):
-            column = 130 if i == 0 else 10
-            edge[89:241, column - 1 : column + 1] = True
-            for line in (90, 240):
-                edge[line - 1 : line + 1, 130 if i == 0 else 0 : 140 if i == 0 else 10] = True
-        np.testing.assert_allclose(rgb[~edge], expected[~edge], atol=1)
-        if edge.any():
-            l, t, r, b = (v * 5 for v in CROPS[i])
-            ink = self.rgb[t:b, l:r][edge].astype(float)
-            coverage = (rgb[edge] - ink) / (255 - ink)
-            wanted = (expected[edge] - ink) / (255 - ink)
-            np.testing.assert_allclose(coverage, wanted, atol=0.32)
+        np.testing.assert_allclose(rgb, expected, atol=1)
 
     def test_lossless_and_raster_pdf_omit_opening_without_rescaling(self):
         for preserve in (True, False):
@@ -255,7 +268,7 @@ class OutputTests(unittest.TestCase):
                     rgb = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3)
                     self.assert_render(rgb, i)
 
-    def test_raster_crop_uses_original_xy_position_and_steps(self):
+    def test_raster_crop_fills_entire_rectangle_from_source(self):
         for fmt in ("tif", "jpg"):
             for src in (self.png, self.root / "wall.tif"):
                 if src.suffix == ".tif":
@@ -354,7 +367,7 @@ class OutputTests(unittest.TestCase):
         np.testing.assert_array_equal(upper[-80:], middle[:80])
         np.testing.assert_array_equal(middle[-80:], lower[:80])
 
-    def test_solid_panels_with_stepped_edges_and_marks(self):
+    def test_solid_panels_with_mixed_allowances_and_marks(self):
         Image.new("RGB", (500, 360), (31, 91, 201)).save(self.png)
         for fmt in ("tif", "jpg"):
             with self.subTest(fmt=fmt):
@@ -379,14 +392,14 @@ class OutputTests(unittest.TestCase):
                     pix = doc[0].get_pixmap(dpi=127)
                     self.assertEqual((pix.width, pix.height), self.expected(i).shape[1::-1])
                     if i == 0:
-                        self.assertEqual(pix.pixel(135, 140), (255, 255, 255))
+                        np.testing.assert_allclose(pix.pixel(135, 140), (255, 0, 0), atol=3)
                         self.assertGreater(pix.pixel(135, 30)[0], 240)
                     if i == 1:
                         self.assertGreater(pix.pixel(110, 45)[0], 240)
                     if i == 2:
                         self.assertGreater(pix.pixel(110, 45)[2], 240)
                     if i == 3:
-                        self.assertEqual(pix.pixel(3, 140), (255, 255, 255))
+                        np.testing.assert_allclose(pix.pixel(3, 140), (255, 0, 0), atol=3)
 
     @unittest.skipUnless(shutil.which("pdftoppm"), "Poppler unavailable")
     def test_poppler_sees_the_same_cutout_in_lossless_pdf(self):

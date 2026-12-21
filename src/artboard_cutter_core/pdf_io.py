@@ -550,7 +550,6 @@ def panel_placement(page, width, height, trim, left, artwork_width, sheet=None, 
         sy = h / height
         y = (mm_to_pt(sheet.outer_bottom) - artwork_height) * sy
         h = artwork_height * sy
-        clip += sheet.pdf_clip()
     return (margin - left) * scale, y, artwork_width * scale, h, clip
 
 

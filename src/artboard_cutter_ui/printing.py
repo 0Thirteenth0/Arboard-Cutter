@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -61,26 +62,35 @@ class PrintActions:
             self.run.setEnabled(False)
             self._status("Cancelling safely after the current operation…")
 
-    def retry(self):
+    def _export_ready(self):
         if self.busy:
+            return False
+        if self.select_after_imports:
+            self._status("Wait for all artboards to load before exporting.", temporary=True)
+            return False
+        if self.canvas.editing_gesture:
+            self._status("Release the mouse or press Esc before exporting.", temporary=True)
+            return False
+        return True
+
+    def retry(self):
+        if not self._export_ready():
             return
         keys = self.tree.retryable.copy()
         if not keys:
             self._status("There are no failed or interrupted jobs.", temporary=True)
             return
         if self.drafts_ready(keys, counts=True):
-            self.tree.check(self.profiles.keys() - keys, False)
-            self.tree.check(keys, True)
+            self.tree.replace_checked(keys)
             self.export()
 
     def export(self):
-        if self.busy:
+        if not self._export_ready():
             return
         self._commit()
         keys = [k for k, p in self.profiles.items() if p.selected]
         if not keys:
-            self.drawer.show_panel("queue")
-            self._status("Check at least one artwork in the queue.", True)
+            self._status("Select at least one artboard to export.", True)
             return
         if not self.drafts_ready(keys, counts=True):
             return
@@ -143,10 +153,15 @@ class PrintActions:
                 p = self.profiles[key]
                 if key not in pages:
                     p.output_status, p.validation_state = "Error", "error"
+                    self.canvas.cache.fail(key)
+                    if key == self.active:
+                        self._cancel_preview()
+                        self.canvas.clear_image("Source missing · Restore the artwork and retry")
                     self.tree.refresh(key)
                     missing.append(str(job.source_path))
                     continue
-                if p.refresh_source(pages[key]):
+                if p.refresh_source(pages[key]) or key in self.canvas.cache.failed:
+                    self.canvas.cache.invalidate(key)
                     self.tree.refresh(key)
                     if key == self.active:
                         self._title()
@@ -196,6 +211,10 @@ class PrintActions:
             self._plans = {job.iid: replace(plans[job.iid], source=(job.source_path, pages[job.iid].revision))
                            for job in self._batch}
             details = preflight_summary(self._destination, estimates, self.log)
+            labels = {"pdf": "Raster PDF", "tif": "TIFF", "jpg": "JPG"}
+            formats = Counter("Lossless PDF" if job.values.preserve_vectors else labels[job.values.export_format]
+                              for job in self._batch)
+            details += "\nArtboards by format: " + ", ".join(f"{n} × {fmt}" for fmt, n in formats.items())
             self._review("Export preflight", details + "\n\nContinue with export?")
             changes = []
             for plan in plans.values():

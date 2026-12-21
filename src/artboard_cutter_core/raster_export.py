@@ -626,14 +626,14 @@ def _pixmap_from_pil(image):
     return fitz.Pixmap(_COLORSPACES[image.mode], image.width, image.height, image.tobytes(), False)
 
 
-def add_raster_pdf_page(doc, width_pt, height_pt, pixmap, trim, clip=""):
+def add_raster_pdf_page(doc, width_pt, height_pt, pixmap, trim):
     """Place a single panel using the dimensions actually written by MuPDF."""
     page = doc.new_page(width=width_pt, height=height_pt)
     size = set_precise_page_boxes(page, width_pt, height_pt, trim)
     image_xref = page.insert_image(page.rect, pixmap=pixmap, keep_proportion=False)
     resource = page.get_images()[0][7]
     matrix = pdf_image_matrix(*size)
-    doc.update_stream(page.get_contents()[0], f"q\n{clip}{matrix}\n/{resource} Do\nQ\n".encode("ascii"))
+    doc.update_stream(page.get_contents()[0], f"q\n{matrix}\n/{resource} Do\nQ\n".encode("ascii"))
     return page, image_xref
 
 
@@ -798,16 +798,15 @@ def check_cut_grid(panels, grids, dpi):
 
 def lost_cut_joins(panel, dpi):
     """Yield the axis and pixel coordinate of each join whose overlap vanished."""
-    for side, runs in panel.sides.items():
+    for side, allowance in panel.sides.items():
         vertical = side in ("left", "right")
         edge = getattr(panel, "content_" + side)
         sign = -1 if side in ("left", "top") else 1
-        for run in runs:
-            if run.neighbor_extra is None or not (run.neighbor_extra or run.extra):
-                continue
-            at = _pixel_edge(edge - sign * run.neighbor_extra, dpi)
-            if at == _pixel_edge(edge + sign * run.extra, dpi):
-                yield vertical, at
+        if allowance.neighbor_extra is None or not (allowance.neighbor_extra or allowance.extra):
+            continue
+        at = _pixel_edge(edge - sign * allowance.neighbor_extra, dpi)
+        if at == _pixel_edge(edge + sign * allowance.extra, dpi):
+            yield vertical, at
 
 
 def cut_mark_span(panel, grid, dpi, segment, *, jpeg):
@@ -842,14 +841,14 @@ def cut_mark_span(panel, grid, dpi, segment, *, jpeg):
 
 
 def cut_boxes(panel, grid, dpi, marks, *, jpeg):
-    """Blank stepped margins and paint ticks on the assembled artwork's pixel grid."""
+    """Paint ticks on the assembled artwork's pixel grid."""
     def px(x):
         return min(grid.width, max(0, _pixel_edge(panel.outer_left + x, dpi) - grid.left))
 
     def py(y):
         return min(grid.height, max(0, _pixel_edge(panel.outer_top + y, dpi) - grid.top))
 
-    boxes = [((px(x), py(y), px(r), py(b)), 1, 1) for x, y, r, b in panel.blanks]
+    boxes = []
     if not marks:
         return boxes
     for thickness, gray, opacity in mark_strokes(marks.opacity_percent):
@@ -1123,7 +1122,7 @@ def export_artboards_streaming_from_src(
                                 w_t, h_t, bleed_eff, first=idx == 0, last=idx == len(panel_layout) - 1,
                             )
                             out_page, image_xref = add_raster_pdf_page(
-                                out, w_t, h_t, output_pix, trim, panel.pdf_clip() if cuts else "",
+                                out, w_t, h_t, output_pix, trim,
                             )
                             _embed_pdf_profile(
                                 out,
@@ -1161,12 +1160,11 @@ def export_artboards_streaming_from_src(
                             paint_raster_marks(pil_im, mark_boxes)
                         marked_blocks = ()
                         if cuts and mark_boxes:
-                            # Stepped blanks are part of the sheet. Exclude only
-                            # DCT blocks touched by actual alignment marks.
+                            # Exclude only DCT blocks touched by alignment marks.
                             marked_blocks = tuple(
                                 (l // 8 * 8, t // 8 * 8, min(target_w_px, (r + 7) // 8 * 8),
                                  min(target_h_px, (b + 7) // 8 * 8))
-                                for (l, t, r, b), _, _ in mark_boxes[len(panel.blanks):]
+                                for (l, t, r, b), _, _ in mark_boxes
                             )
                             solid = jpeg_artwork_color(pil_im, marked_blocks)
                             source_varies = solid is None

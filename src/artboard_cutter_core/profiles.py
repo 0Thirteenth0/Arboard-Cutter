@@ -60,6 +60,8 @@ class ArtworkProfile:
     # Draft text typed into Panels. Only Set changes the requested widths.
     pending_panel_count: str | None = None
     cuts: Cuts | None = None
+    # Workspace only. Never add this offset to an artwork crop or a print sheet.
+    canvas_position: tuple[float, float] | None = None
 
     def refresh_source(self, page: SourcePage) -> bool:
         """Refresh the reference size without changing requested panel sizes."""

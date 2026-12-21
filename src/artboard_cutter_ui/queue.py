@@ -5,7 +5,13 @@ from collections import defaultdict
 from itertools import count
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import (
+    QItemSelection,
+    QItemSelectionModel,
+    QSignalBlocker,
+    Qt,
+    Signal,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -88,6 +94,27 @@ class ArtworkTree(QTreeWidget):
     def selected_keys(self):
         return list(dict.fromkeys(k for item in self.selectedItems() for k in self.children(item)))
 
+    def highlight_keys(self, keys):
+        """Reflect canvas selection in one update without changing the current row or checkboxes."""
+        selection = QItemSelection()
+        first = last = None
+        # Coalesce adjacent rows so a large box does not create thousands of ranges.
+        for key, item in self.items.items():
+            if key not in keys:
+                continue
+            index = self.indexFromItem(item)
+            if last is None:
+                first = index
+            elif index.row() != last.row() + 1 or index.parent() != last.parent():
+                selection.select(first, last)
+                first = index
+            last = index
+        if first is not None:
+            selection.select(first, last)
+        with QSignalBlocker(self):
+            flags = QItemSelectionModel.SelectionFlag
+            self.selectionModel().select(selection, flags.ClearAndSelect | flags.Rows)
+
     def siblings(self, key):
         return self.children(self.groups[Path(self.profiles[key].file_path)])
 
@@ -132,11 +159,21 @@ class ArtworkTree(QTreeWidget):
             self.check(self.children(item), item.checkState(0) == CHECKED)
 
     def check(self, keys, checked):
+        keys = set(keys)
+        self._apply_checks(keys, self.checked | keys if checked else self.checked - keys)
+
+    def replace_checked(self, keys):
+        """Apply a canvas selection in one change, including any removed rows."""
+        targets = self.profiles.keys() & keys
+        self._apply_checks(self.checked ^ targets, targets)
+
+    def _apply_checks(self, keys, targets):
         parents = {}
         changed = False
         with QSignalBlocker(self):
             for key in keys:
                 item, p = self.items[key], self.profiles[key]
+                checked = key in targets
                 if not self.locked and p.selected != checked:
                     changed = True
                     p.selected = checked

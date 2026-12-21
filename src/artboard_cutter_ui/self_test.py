@@ -309,6 +309,9 @@ def check_desktop(app):
     from dataclasses import replace
     from time import monotonic, sleep
 
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
     from .backend import SAMPLE_PATH
     from .window import Studio
 
@@ -356,6 +359,12 @@ def check_desktop(app):
                 rect = panel[0].rect
                 if abs(pt_to_mm(rect.width) - width) > .01 or abs(pt_to_mm(rect.height) - height) > .01:
                     raise RuntimeError("The packaged screen opening changed the printed dimensions.")
+                if number in (1, 4):
+                    # The former stepped clip left the last 10 mm white
+                    # beside the opening. Probe halfway into that strip.
+                    pix = panel[0].get_pixmap(matrix=fitz.Matrix(25.4 / 72, 25.4 / 72))
+                    if pix.pixel(775 if number == 1 else 5, 760) == (255, 255, 255):
+                        raise RuntimeError("The side overlap lost artwork beside the opening.")
                 ink = [d for d in panel[0].get_drawings() if abs((d.get("stroke_opacity") or 0) - .20) < 1e-6]
                 if len(ink) != 1:
                     raise RuntimeError("The screen surround lost its 20% marks.")
@@ -366,6 +375,34 @@ def check_desktop(app):
         window.piece_editor.modes.button(2).click()
         if len(window.profile.cuts.pieces) != 4:
             raise RuntimeError("Conversion to manual panels lost the LED opening.")
+        window.overlap.setText("12")
+        if window.canvas.panels[0].outer_width != 766:
+            raise RuntimeError("Bleed overrode the smaller full-side overlap.")
+        other = root / "Second.pdf"
+        other.write_bytes(SAMPLE_PATH.read_bytes())
+        window.add_files([other])
+        wait()
+        canvas = window.canvas
+        if len(canvas.scene.rects) != 2 or window.grab().isNull():
+            raise RuntimeError("The shared canvas failed to display both artboards.")
+        window.pick_board(next(reversed(window.profiles)))
+        wait()
+        if window.inspector.parentWidget() is not canvas or window.inspector.isHidden():
+            raise RuntimeError("Selecting a second artboard failed to open its floating inspector.")
+        window.select_artboard(False)
+        if window.tree.checked or window.run.isEnabled():
+            raise RuntimeError("Clearing selection left jobs ready for export.")
+        left = Qt.MouseButton.LeftButton
+        for kind, pos, buttons in (
+            (QEvent.Type.MouseButtonPress, QPointF(2, 2), left),
+            (QEvent.Type.MouseButtonRelease, QPointF(canvas.width()-2, canvas.height()-2), Qt.MouseButton.NoButton),
+        ):
+            app.sendEvent(canvas, QMouseEvent(kind, pos, canvas.mapToGlobal(pos), left, buttons,
+                                              Qt.KeyboardModifier.ShiftModifier))
+        if (canvas.selected_boards != set(window.profiles) or window.tree.checked != canvas.selected_boards
+                or set(window.tree.selected_keys()) != canvas.selected_boards or window.inspector.isVisible()
+                or not window.run.isEnabled() or window.run.text().strip() != "Export selected"):
+            raise RuntimeError("Shift-drag failed to select both artboards for export.")
         window.set_directory(root)
         # Exercise the spawned interpreter in the actual one-file build.
         large = root / "Large.png"

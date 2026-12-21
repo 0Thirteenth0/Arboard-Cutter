@@ -1,6 +1,6 @@
 # Artboard Cutter · Qt workspace
 
-Artboard Cutter 1.5.0 uses PySide6 for the desktop. It opens version 1 and 2 jobs and saves LED and Manual layouts in version 3. See [Windows downloads](../README.md#download-for-windows) and the [print settings and color guide](guide.md#export-modes-and-color).
+Artboard Cutter 1.6.3 uses PySide6 for the desktop. It opens version 1 and 2 jobs and saves LED and Manual layouts in version 3. See [Windows downloads](../README.md#download-for-windows) and the [print settings and color guide](guide.md#export-modes-and-color).
 
 ![Artboard Cutter with the Harbor sample open in Soft Blue, three equal panels, 10 mm bleed, 40 mm Shared overlap and 20% marks](screenshots/studio-qt.png)
 
@@ -8,15 +8,16 @@ Artboard Cutter 1.5.0 uses PySide6 for the desktop. It opens version 1 and 2 job
 
 - **Layout** holds the three cutting modes, dimensions, bleed, overlap and marks. The rulers measure from the top left of the finished artwork. **Guides** hides the rulers and editing overlays without changing the export. The dark workspace stays the same when you switch between light and dark controls in **Appearance**.
 - **Print pieces** shows crops from the current artwork, in export order. The dimensions include bleed and overlap. Click a thumbnail to highlight its location. In Manual, selecting a piece also selects its row in the panel list. Scroll across the strip for more pieces or use the arrow keys, Home and End. Thumbnails show placement and size. Check the exported file for color and fine marks.
-- **File queue** controls which jobs will print. **Activity log** records progress and verification. Click the active tab to collapse the strip.
-- **Output** contains the format, applicable resolution and color choices, and saved presets. The format picker beside **Export** controls the same setting for the active job.
+- **File list** controls which jobs will print. **Activity log** records progress and verification. Click the active tab to collapse the strip.
+- **Export selected** prints all blue-outlined artboards. Click one to select it alone, Shift-click or Shift-drag to add more, or Ctrl-click to toggle one. The file-list checkboxes show the same selection.
+- **Output** contains the current artwork’s format, resolution, color choices and saved presets. The picker beside **Export selected** changes every selected artboard. **Mixed formats** keeps the individual settings until you choose a new format.
 
 ![Dark Pro with the Output tab, TIFF settings and the selected upper middle piece](screenshots/output-qt.png)
 
 ## Try a print job
 
 1. Choose **Open sample** on the empty canvas or **Open Harbor sample** in the settings menu. The supplied PDF is ready to export. To work with your own artwork, use **Add files** or drop PDF, PDF-compatible Illustrator, TIFF, PNG or JPEG files onto the window.
-2. Open **File queue** and highlight a row to edit it. **Check** the rows to print. Checking a parent includes its pages. Double-click a name or press **F2** to rename the output. **More** includes selection commands, queue expansion and Illustrator name lookup. Name lookup needs an open Illustrator session.
+2. Click an artboard to edit it. Use **Ctrl+J** to see all files and check the rows to print. Checking a parent includes its pages. Double-click a name or press **F2** to rename the output. **More** includes selection commands, queue expansion and Illustrator name lookup. Name lookup needs an open Illustrator session.
 3. Edit individual widths or choose **Edit list**. Use spaces or commas in the list. **Set** or **Enter** in the panel count field splits the current total evenly. A typed count stays pending until applied. **Total width** scales the existing proportions. Dragging a seam changes just its two neighbors. The reset arrow restores the original size.
 4. Enter bleed and overlap in millimetres. **Shared** marks both sides of a join. **Left** marks only the panel on the left. The top and bottom marks start at the outside edges and extend halfway through the bleed. Set opacity from 0% to 100%. **Guides** affects the preview only.
 5. Choose **Lossless PDF** to retain supported vector and image data. **Raster PDF**, **TIFF** and **JPG** expose DPI, RGB or CMYK output, ICC handling, profile selection and rendering intent. Presets store reusable print settings. A saved job also stores dimensions, output names and checked rows. Keep the source files with the job.
@@ -49,7 +50,7 @@ The Harbor example has a 1,500 × 750 mm opening at X 750 and Y 375. With 10 mm 
 | Harbor_3.pdf | 2-2 · Bottom | 1,500 × 375 mm | 1,540 × 395 mm |
 | Harbor_4.pdf | 3 · Right | 750 × 1,500 mm | 780 × 1,520 mm |
 
-There is no center sheet. A rectangular file can include an unprinted strip where a side changes from a seam to an exposed edge. The PDF TrimBox encloses the finished piece and all seam allowances. It cannot describe a stepped edge by itself. The artwork is clipped to the actual allowances.
+There is no center sheet. The left and right pieces each have a continuous 20 mm overlap strip along their entire inside edge. The upper and lower pieces have 10 mm bleed along their edges facing the screen. Every rectangular sheet includes the original artwork through its full margins. The PDF TrimBox encloses the finished piece and seam allowances.
 
 ### Manual
 
@@ -64,9 +65,9 @@ Start from the current vertical panels or convert the LED surround by choosing *
 
 ### Bleed, overlap and saving
 
-Touching edge segments use **Overlap**. Exposed segments use **Bleed**, including edges facing the opening and gaps. **Shared** adds half the overlap to each neighbor. **Left** extends the right piece to the left at a vertical seam and the lower piece upward at a horizontal seam. The activity log maps panel labels to output numbers.
+In LED and Manual modes, any length of contact makes the entire side use **Overlap**. Touching at just a corner does not count. Only a side with no joints uses **Bleed**. **Shared** adds half the overlap to each neighbor. **Left** extends the right piece to the left at a vertical seam and the lower piece upward at a horizontal seam. The opposite side ends at the seam along its full length. The activity log maps panel labels to output numbers.
 
-**Overlap marks use only the outside bleed of the full artwork.** Vertical joins can receive marks at the top or bottom perimeter, horizontal joins at the left or right perimeter. A join that reaches just one outside edge gets a mark only at that end. A fully inset join gets none. Opening edges and internal gaps keep their bleed and stay free of marks.
+**Overlap marks use only the outside bleed of the full artwork.** Vertical joins can receive marks at the top or bottom perimeter, horizontal joins at the left or right perimeter. A join that reaches just one outside edge gets a mark only at that end. A fully inset join gets none. Extending artwork past an opening or a gap adds no marks.
 
 With Harbor's 10 mm bleed, each mark runs 5 mm inward from the outside edge. In Shared mode the two side pieces get marks at the top and bottom. The upper middle piece gets two marks at the top, and the lower middle piece gets two at the bottom. Converting this layout to Manual keeps the same placement. For TIFF and JPG, the preview and exporter skip any mark that cannot fit safely on the pixel grid. If the status bar reports skipped marks, increase bleed or DPI, or use PDF. In Left mode only the receiving piece gets marks, on the left of a vertical join or above a horizontal join.
 
@@ -76,16 +77,20 @@ Save the job before sharing or switching layouts. Jobs containing an LED or Manu
 
 | Action | Shortcut |
 | --- | --- |
-| Add artwork, load a job, save a job | Ctrl+O, Ctrl+L, Ctrl+S |
+| Add artwork, load a job | Ctrl+O, Ctrl+L |
+| Save the current job or name a new one | Shift+S or Ctrl+S |
+| Save As in the output folder | Ctrl+Shift+S |
 | Check the focused queue item or group | Space |
+| Select all artboards in the shared canvas | Ctrl+A |
+| Clear the canvas selection or cancel a drag | Esc |
 | Fit, zoom or pan | Ctrl+0, wheel, middle-drag on artwork |
 | Toggle guides, inspector, file queue | Ctrl+G, Ctrl+I, Ctrl+J |
 | Undo or redo a layout change | Ctrl+Z, Ctrl+Y |
 | Edit the output path | Alt+D |
-| Start preflight for checked jobs | Ctrl+Enter or Ctrl+E |
+| Start preflight for selected artboards | Ctrl+Enter or Ctrl+E |
 | Open shortcuts | F1 |
 
-On short screens, open **File queue** to use the list in place of the canvas. Close it to return to the preview. The inspector scrolls independently, and the export bar stays visible.
+On short screens, open **File list** (labelled **Queue** in compact windows) to use the list in place of the canvas. Close it to return to the preview. The inspector scrolls independently, and the export bar stays visible.
 
 ## Windows measurements
 

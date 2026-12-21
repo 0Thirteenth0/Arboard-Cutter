@@ -18,6 +18,8 @@ class CutWorkspaceTests(DesktopCase):
         self.editor = self.w.piece_editor
 
     def mode(self, i):
+        if not self.w.inspector.isVisible():
+            self.w.toggle_inspector.click()
         self.editor.modes.button(i).click()
         self.app.processEvents()
         self.wait()
@@ -54,7 +56,8 @@ class CutWorkspaceTests(DesktopCase):
             self.row(self.png("second"), selected=False),
         )
         self.mode(1)
-        self.assertEqual(w.run.text().strip(), "Export 4 panels")
+        self.assertEqual(w.run.text().strip(), "Export selected")
+        self.assertIn("4 panels", w.run.toolTip())
         self.assertTrue(w.total.isReadOnly() and w.height_edit.isReadOnly())
         self.value("width", "50")
         self.value("height", "30")
@@ -69,6 +72,8 @@ class CutWorkspaceTests(DesktopCase):
         w.tree.select_key(second)
         self.wait()
         self.assertIsNone(w.profile.cuts)
+        self.assertFalse(w.inspector.isVisible())
+        w.toggle_inspector.click()
         self.assertTrue(w.widths.isVisible())
         w.tree.select_key(first)
         self.wait()

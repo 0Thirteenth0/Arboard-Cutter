@@ -20,6 +20,7 @@ class PrintWorkspaceTests(DesktopCase):
         values = {"panel_widths": "1000 1000 1000", "height_mm": "1500", "bleed_mm": "10",
                   "overlap_mm": "40", "overlap_marks": True, "export_mode": "PDF Preserve"}
         self.queue(self.row(**(values | overrides)))
+        self.w.toggle_inspector.click()
         self.w.piece_editor.modes.button(1).click()
         self.wait()
 
@@ -42,13 +43,20 @@ class PrintWorkspaceTests(DesktopCase):
         self.assertEqual([strip.dimensions(i) for i in range(4)],
                          ["780 × 1520 mm", "1540 × 395 mm", "1540 × 395 mm", "780 × 1520 mm"])
         self.assertTrue(w.mark_rule.isVisible())
+        # Make the continuation wider than a single display pixel, even on
+        # a short proof strip. This also catches the former 10 mm white mask.
+        w.overlap.setText("240")
+        self.wait()
         preview = strip.viewport().grab().toImage()
         for i, expected in enumerate(colors):
             left = round(strip.cell * i * preview.devicePixelRatio())
             right = round(strip.cell * (i + 1) * preview.devicePixelRatio())
             row = {preview.pixelColor(x, preview.height() // 2).name() for x in range(left, right)}
             self.assertIn(expected, row)
-            self.assertNotIn("#ff00ff", row)
+            # The side sheets extend into the magenta opening across their
+            # entire height. The middle of the top and bottom sheets does not.
+            self.assertEqual("#ff00ff" in row, i in (0, 3))
+        w.overlap.setText("40")
         w.methods.buttons()[1].click()
         self.assertEqual(strip.dimensions(3), "800 × 1520 mm")
 
