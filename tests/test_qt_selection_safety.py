@@ -64,7 +64,8 @@ class SelectionSafetyTests(DesktopCase):
         ready, resume = Event(), Event()
 
         def read(path, **kw):
-            if path == slow:
+            # Import expands Windows short names such as RUNNER~1 in TEMP.
+            if slow.samefile(path):
                 ready.set()
                 resume.wait(6)
             return create_artwork_profiles(path, **kw)
@@ -73,6 +74,7 @@ class SelectionSafetyTests(DesktopCase):
             try:
                 w.add_files([self.source, slow])
                 self.wait(ready.is_set)
+                self.assertEqual(len(w.profiles), 1)
                 self.canvas.setFocus()
                 QTest.keyClick(self.canvas, Qt.Key.Key_A, CTRL)
                 QTest.keyClick(self.canvas, Qt.Key.Key_Return, CTRL)
@@ -81,6 +83,7 @@ class SelectionSafetyTests(DesktopCase):
             finally:
                 resume.set()
             self.wait()
+        self.assertEqual(len(w.profiles), 2)
         self.assertEqual(self.canvas.selected_boards, set(w.profiles))
         w.run.click()
         self.wait()
