@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
 
 from src.artboard_cutter_core.profiles import create_artwork_profiles
@@ -21,7 +22,8 @@ def desktop_application():
     if sys.platform == "win32" and os.getenv("QT_QPA_PLATFORM") == "offscreen":
         os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
     app = QApplication.instance() or QApplication([])
-    app.setStyle("Fusion")
+    if app.style().objectName().lower() != "fusion":
+        app.setStyle("Fusion")
     return app
 
 
@@ -94,6 +96,9 @@ class DesktopCase(unittest.TestCase):
                 w.close()
             self.wait(lambda window=w: window._closed, w)
             w.deleteLater()
+        # These tests pump events without app.exec(). Explicitly drain deferred
+        # deletions so later tests don't restyle every previously closed window.
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
         if self.errors:
             raise self.errors[0]

@@ -1,9 +1,7 @@
 """Exercise the real Qt widgets with the bundled Harbor artwork."""
 
-import os
 import tempfile
 import time
-import unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,26 +10,21 @@ from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 
 from src.artboard_cutter_ui.backend import SAMPLE_PATH, load_document, validate
-from src.artboard_cutter_ui.window import Studio
-from tests.qt_case import desktop_application
+from tests.qt_case import DesktopCase
 
 
-class StudioInteractions(unittest.TestCase):
+class StudioInteractions(DesktopCase):
     @classmethod
     def setUpClass(cls):
-        cls.app = desktop_application()
+        super().setUpClass()
         cls.document = load_document(SAMPLE_PATH)
 
     def setUp(self):
-        folder = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=folder))
-        self.window = Studio()
-        self.messages = []
+        super().setUp()
+        self.window = self.w
         self.window.message = lambda title, text, **kw: self.messages.append((title, text)) or False
-        self.addCleanup(self.window.close)
         self.window.resize(1300, 865)
         self.window.set_document(self.document)
-        self.window.show()
         self.app.processEvents()
         self.canvas = self.window.canvas
         QTest.mouseClick(self.canvas, Qt.MouseButton.LeftButton, pos=self.canvas.page_rect().center().toPoint())
