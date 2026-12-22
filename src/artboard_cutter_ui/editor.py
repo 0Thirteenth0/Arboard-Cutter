@@ -110,6 +110,22 @@ def mark_feedback(options, canvas):
 
 
 class Editor:
+    def _section(self, form, title):
+        body = box(vertical=True, spacing=6)
+        display = title.replace("&", "&&")
+
+        def toggle():
+            body.setVisible(body.isHidden())
+            heading.setText(("▸   " if body.isHidden() else "▾   ") + display)
+            heading.setToolTip(("Expand " if body.isHidden() else "Collapse ") + title)
+
+        heading = self.button("▾   " + display, "Collapse " + title, toggle, kind="section")
+        heading.setAccessibleName(title)
+        heading.setFixedHeight(26)
+        form.addWidget(heading)
+        form.addWidget(body)
+        return body.layout()
+
     def _inspector_page(self):
         scroll = Inspector()
         scroll.setWidgetResizable(True)
@@ -173,11 +189,11 @@ class Editor:
         vertical.addWidget(width_group)
         form.addWidget(self.piece_editor)
         form.addWidget(line())
-        form.addWidget(label("Bleed & overlap", "heading"))
+        bleed = self._section(form, "Bleed & overlap")
         self.bleed = self._field("bleed_mm")
         self.overlap = self._field("overlap_mm")
         self.overlap.setPlaceholderText("Auto")
-        form.addWidget(row(above("Bleed", self.bleed), above("Overlap", self.overlap), spacing=12))
+        bleed.addWidget(row(above("Bleed", self.bleed), above("Overlap", self.overlap), spacing=12))
         segment = box("segment", margins=(3, 3, 3, 3), spacing=3)
         self.methods = QButtonGroup(self)
         for name, key in (("Shared", "shared"), ("Left", "left")):
@@ -188,12 +204,12 @@ class Editor:
             button.setFixedHeight(29)
             self.methods.addButton(button)
             segment.layout().addWidget(button, 1)
-        form.addWidget(segment)
+        bleed.addWidget(segment)
         self.mark_toggle = Switch()
         self.mark_toggle.toggled.connect(lambda checked: self._change("overlap_marks", checked))
         self.mark_rule = label("Outer bleed only", "hint")
         self.mark_rule.setToolTip("Marks are skipped around openings, in gaps and at interior joins.")
-        form.addWidget(row(label("Overlap marks", "text"), self.mark_rule, None, self.mark_toggle))
+        bleed.addWidget(row(label("Overlap marks", "text"), self.mark_rule, None, self.mark_toggle))
         self.opacity = Opacity(Qt.Orientation.Horizontal)
         self.opacity.setRange(0, 100)
         self.opacity.setAccessibleName("Mark opacity")
@@ -204,10 +220,11 @@ class Editor:
         self.percent.setFixedWidth(68)
         self.percent.setAccessibleName("Mark opacity (%)")
         self.opacity_row = row(label("Opacity"), self.opacity, self.percent, spacing=12)
-        form.addWidget(self.opacity_row)
+        bleed.addWidget(self.opacity_row)
         form.addStretch()
         form = self._inspector_page()
-        form.addWidget(label("Export format", "heading"))
+        output_page = form
+        form = self._section(output_page, "Export format")
         formats = ["Lossless PDF", "Raster PDF", "TIFF", "JPG"]
         self.mode = Choice(formats, "Export format")
         self.mode.setPlaceholderText("Mixed formats")
@@ -237,6 +254,7 @@ class Editor:
         self.mode_note = label("Preserves vectors and original image samples.", "sub")
         self.mode_note.setWordWrap(True)
         form.addWidget(self.mode_note)
+        form = output_page
         form.addWidget(line())
         self.presets = Choice([], "Export preset")
         self.apply_button = self.button("Apply", "Use selected preset", self.apply_preset, kind="outline")

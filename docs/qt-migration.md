@@ -1,10 +1,12 @@
 # Artboard Cutter · Qt workspace
 
-Artboard Cutter 1.6.3 uses PySide6 for the desktop. It opens version 1 and 2 jobs and saves LED and Manual layouts in version 3. See [Windows downloads](../README.md#download-for-windows) and the [print settings and color guide](guide.md#export-modes-and-color).
+Artboard Cutter uses PySide6 for the desktop. It opens version 1 and 2 jobs and saves LED and Manual layouts in version 3. See [Windows downloads](../README.md#download-for-windows) and the [print settings and color guide](guide.md#export-modes-and-color).
 
 ![Artboard Cutter with the Harbor sample open in Soft Blue, three equal panels, 10 mm bleed, 40 mm Shared overlap and 20% marks](screenshots/studio-qt.png)
 
 ## Find your way around
+
+Click the canvas and press **F** to frame the selection or **Tab** to hide the tools. Hold **Space** and drag to pan. Use the navigator to find other artboards, or double-click blank space to see the whole job. See the [workspace guide](guide.md) for snapping, nudging and touchpad controls.
 
 - **Layout** holds the three cutting modes, dimensions, bleed, overlap and marks. The rulers measure from the top left of the finished artwork. **Guides** hides the rulers and editing overlays without changing the export. The dark workspace stays the same when you switch between light and dark controls in **Appearance**.
 - **Print pieces** shows crops from the current artwork, in export order. The dimensions include bleed and overlap. Click a thumbnail to highlight its location. In Manual, selecting a piece also selects its row in the panel list. Scroll across the strip for more pieces or use the arrow keys, Home and End. Thumbnails show placement and size. Check the exported file for color and fine marks.
@@ -25,7 +27,7 @@ Artboard Cutter 1.6.3 uses PySide6 for the desktop. It opens version 1 and 2 job
 
 The sample produces `Harbor_1.pdf`, `Harbor_2.pdf` and `Harbor_3.pdf`. They measure 1,030 × 1,520 mm, 1,040 × 1,520 mm and 1,030 × 1,520 mm respectively. The assembled mural is 3,000 × 1,500 mm after trimming. See the [three published panel proofs](../README.md#try-a-three-panel-mural).
 
-**Cancel export** stops safely. **Retry / Resume** selects unfinished jobs and leaves completed jobs alone. Closing during export offers cancellation and recovery on the next launch. Opening an ordinary saved job keeps the current output destination. Restoring an interrupted queue restores its recorded destination, or asks for one if the old recovery has none.
+**Cancel export** stops safely. **Retry / Resume** selects unfinished jobs and leaves completed jobs alone. Closing during export offers cancellation and recovery on the next launch. Each saved job remembers its own output folder. Older jobs open in the folder containing the job file. Restoring an interrupted queue restores its recorded destination, or asks for one if the old recovery has none.
 
 Large jobs can start a second Artboard Cutter process. It handles expensive PDF drawing, previews and print verification. It closes when you empty the queue, exit the app or leave the background worker idle for a minute. The next large job starts it again. If the renderer stops unexpectedly, check the destination before retrying. The app will ask for approval before replacing any existing panels.
 

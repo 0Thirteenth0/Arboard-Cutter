@@ -31,11 +31,15 @@ for name, theme in THEMES.items():
         }
     palette = PALETTES[name]
     if name != "High Contrast":
-        palette.update(desk="#20262e", dot="#20262e")
+        palette.update(desk="#1c2129", dot="#39414e")
     palette["ink"] = "#081c33" if theme.is_dark else "#ffffff"
     palette["over"] = "#abdaff" if theme.is_dark else colors["accent_hover"]
 
 PATHS = {
+    "grid": "M5 5h.1M12 5h.1M19 5h.1M5 12h.1M12 12h.1M19 12h.1M5 19h.1M12 19h.1M19 19h.1",
+    "snap": "M4 4h5v10a3 3 0 0 0 6 0V4h5v10a8 8 0 0 1-16 0ZM4 9h5M15 9h5",
+    "map": "M3 5h18v14H3ZM7 8h7v6H7ZM16 15h2",
+    "focus": "M3 9V3h6m6 0h6v6m0 6v6h-6M9 21H3v-6",
     "lock": "M5 10h14v11H5ZM8 10V7a4 4 0 1 1 8 0v3M12 15v2",
     "screen": "M2 5h20v14H2Z",
     "manual": "M2 5h20v14H2ZM8 12h8M12 8v8",
@@ -84,6 +88,8 @@ def stylesheet(c):
     QFrame#floating QLabel, QFrame#floating QPushButton, QFrame#floating QLineEdit,
     QFrame#floating QComboBox, QFrame#floating QToolButton#cutMode {{ font-size: 12px; }}
     QFrame#floating QPushButton#tab {{ font-size: 13px; padding: 0 2px; }}
+    QFrame#floating QPushButton#section {{ font-size: 13px; font-weight: 600; text-align: left; padding: 0 3px; }}
+    QLabel#summary {{ color: {accent}; font-size: 13px; font-weight: 600; }}
     QFrame#floating QLabel#grip {{ font-size: 13px; font-weight: 600; }}
     QFrame#floating QLabel#grip:focus {{ color: {accent}; }}
     QFrame#floating QLineEdit {{ padding: 0 6px; }}

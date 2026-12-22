@@ -208,6 +208,9 @@ class ArtworkActions:
         if not self.pending and self.save_after_imports and not self._closing:
             save, self.save_after_imports = self.save_after_imports, None
             save()
+            if self._close_after_save and not self._saving:
+                # The user cancelled the deferred picker or validation failed.
+                self._close_after_save = self._keep_snapshot = False
 
     def flush_imports(self):
         results, self.deferred_imports = self.deferred_imports, []
@@ -253,6 +256,7 @@ class ArtworkActions:
         self.deferred_imports.clear()
         self.names_pending.clear()
         self.save_after_imports = None
+        self._close_after_save = False
         self.select_after_imports = False
         self._set_job_revision(None)
         self._clear_active()

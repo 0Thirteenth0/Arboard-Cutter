@@ -58,7 +58,8 @@ class FloatingInspector(QFrame):
         self.position = None
         self.handle = Handle(self)
         self.fold = studio.button("", "Collapse settings", self.toggle)
-        self.focus_button = studio.button("", "Fit selected artwork", self.canvas.focus_artboard, "fit")
+        self.focus_button = studio.button("", "Fit selected artwork",
+                                          lambda: self.canvas.focus_artboard(animate=True), "fit")
         self.dismiss = studio.button("", "Hide inspector   Ctrl+I", lambda: studio.show_inspector(False), "close")
         for button in (self.focus_button, self.fold, self.dismiss):
             button.setFixedSize(26, 26)

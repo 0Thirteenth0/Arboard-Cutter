@@ -68,6 +68,7 @@ def save_job(
     profiles: list[ArtworkProfile],
     *,
     pending_sources: Iterable[str | Path] = (),
+    output_dir: str | Path | None = None,
     recovery_output_dir: str = "",
     expected_revision: FileRevision | None = None,
 ) -> None:
@@ -93,6 +94,10 @@ def save_job(
         ),
         "profiles": [asdict(profile) for profile in profiles],
     }
+    if output_dir is not None:
+        # Omission means a legacy document. An explicit blank asks the operator
+        # to choose a destination before printing, even after a restart.
+        payload["output_dir"] = str(Path(output_dir).expanduser().absolute()) if output_dir else ""
     if recovery_output_dir.strip():
         payload["recovery_output_dir"] = str(Path(recovery_output_dir).expanduser().absolute())
     job_path.parent.mkdir(parents=True, exist_ok=True)
@@ -118,8 +123,24 @@ def save_job(
 
 
 def load_job(path: Path) -> list[ArtworkProfile]:
-    """Opening a portable job never redirects the user's output folder."""
+    """Read just the profiles for callers that manage their own destination."""
     return _load_profiles(_read_payload(path))
+
+
+def load_job_document(path: Path) -> tuple[list[ArtworkProfile], str | None]:
+    """Read a regular job and its destination together, without touching the destination."""
+    payload = _read_payload(path)
+    profiles = _load_profiles(payload)
+    if "output_dir" not in payload:
+        if "recovery_output_dir" in payload:
+            # A manually imported snapshot cannot redirect a normal job.
+            return profiles, None
+        return profiles, str(Path(path).absolute().parent)
+    folder = payload["output_dir"]
+    if (not isinstance(folder, str) or folder != folder.strip()
+            or any(ord(char) < 32 for char in folder) or not Path(folder).is_absolute()):
+        return profiles, ""
+    return profiles, folder
 
 
 def load_recovery_job(path: Path) -> tuple[list[ArtworkProfile], str]:

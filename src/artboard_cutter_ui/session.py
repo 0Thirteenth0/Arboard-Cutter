@@ -1,8 +1,9 @@
-"""Durable v1/v2 jobs, per-window recovery and merge-on-save preferences."""
+"""Saved jobs, per-window recovery and merge-on-save preferences."""
 from __future__ import annotations
 
 from dataclasses import replace
 from functools import partial
+from operator import attrgetter
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
@@ -13,7 +14,7 @@ from src.artboard_cutter_core.jobs import (
     JOB_FILE_EXTENSION,
     default_recovery_job_path,
     is_job_file_path,
-    load_job,
+    load_job_document,
     load_recovery_job,
     save_job,
 )
@@ -34,7 +35,16 @@ from src.artboard_cutter_core.settings import (
     save_settings,
 )
 
+from .editor import EDIT_FIELDS
+
 JOB_FILTER = "Artboard Cutter jobs (*.artboard-job *.artboard-job.json);;Legacy jobs (*.artboard-job.json)"
+
+# All values here are immutable. Ignore probe metadata, preview and batch status.
+_row_state = attrgetter("file_path", "source_page_index", "output_name", "selected", "canvas_position", *EDIT_FIELDS)
+
+
+def _job_state(rows, directory):
+    return directory, tuple(map(_row_state, rows))
 
 
 def defaults(source):
@@ -52,7 +62,7 @@ def defaults(source):
 
 
 def read_job(path, *, recovery=False):
-    profiles, folder = load_recovery_job(path) if recovery else (load_job(path), "")
+    profiles, folder = load_recovery_job(path) if recovery else load_job_document(path)
     legacy = recovery and any(p.output_status == "Processing" for p in profiles)
     present = {name: Path(name).is_file() for name in {p.file_path for p in profiles}}
     for p in profiles:
@@ -72,14 +82,14 @@ def _open_document(path, legacy):
     # become the implicit destination of a later keyboard save.
     named = is_job_file_path(path) and not is_snapshot_path(path, legacy) and not path.is_symlink()
     revision = FileRevision.read(path) if named else None
-    rows, _ = read_job(path)
+    rows, folder = read_job(path)
     if revision and not revision.matches(path):
         raise ValueError("The job changed while it was opening. Please open it again.")
-    return rows, revision
+    return rows, revision, folder if named else None
 
 
-def _write_document(path, rows, expected):
-    save_job(path, rows, expected_revision=expected)
+def _write_document(path, rows, expected, folder):
+    save_job(path, rows, expected_revision=expected, output_dir=folder)
     return FileRevision.read(path)
 
 
@@ -138,6 +148,8 @@ class JobActions:
         self.recover_timer.timeout.connect(self.save_recovery)
         self.save_after_imports = None
         self.job_revision = None
+        self._saved_state = None
+        self._saving = self._close_after_save = False
         self.job_busy = False
 
     def schedule_recovery(self):
@@ -236,9 +248,22 @@ class JobActions:
 
         self.workers.start(find, found)
 
-    def _set_job_revision(self, revision):
+    def _set_job_revision(self, revision, state=None):
         self.job_revision = revision
+        self._saved_state = state
         self.setWindowTitle(f"{revision.path.name} — Artboard Cutter" if revision else "Artboard Cutter")
+
+    def has_unsaved_changes(self):
+        if self.pending or self.invalid_totals:
+            return True
+        if not self.profiles:
+            return False
+        return not self.job_revision or self._saved_state != _job_state(self.profiles.values(), self.directory)
+
+    def save_before_close(self):
+        self.save_job_dialog()
+        # Cancelling the picker or failing validation must never arm a later save.
+        self._close_after_save = self._saving or self.save_after_imports is not None
 
     def save_job_as(self):
         self.save_job_dialog(save_as=True)
@@ -292,7 +317,8 @@ class JobActions:
         self._commit()
         rows = [replace(p) for p in self.profiles.values()]
         path = Path(path).absolute()
-        self._job_operation(partial(_write_document, path, rows, expected), "save", path)
+        self._job_operation(partial(_write_document, path, rows, expected, self.directory or ""), "save", path,
+                            saved_state=_job_state(rows, self.directory))
 
     def load_job_dialog(self):
         if not self.busy:
@@ -305,31 +331,45 @@ class JobActions:
             path = Path(path).absolute()
             self._job_operation(partial(_open_document, path, self.session.legacy), "load", path)
 
-    def _job_operation(self, fn, verb, path):
+    def _job_operation(self, fn, verb, path, *, saved_state=None):
         self.job_busy = True
+        self._saving = verb == "save"
         self._enable()
         self._status("Saving job…" if verb == "save" else "Reading job…")
 
         def finished(result, error):
+            close_after_save = self._close_after_save
+            self._saving = self._close_after_save = False
             try:
                 if error:
+                    self._keep_snapshot = False
                     self._restore_status()
                     self.warn(f"Could not {verb} job", str(error))
                 elif verb == "save":
-                    self._set_job_revision(result)
+                    self._set_job_revision(result, saved_state)
                     self._status(f"Saved {path.name}", temporary=True)
                 elif not (self.profiles or self.pending) or self.confirm(
                     "Replace current queue?", "Replace this queue and any pending imports with the saved job?"
                 ):
-                    self.replace_queue(result[0])
-                    self._set_job_revision(result[1])
-                    self._status(f"Loaded {path.name}", temporary=True)
+                    rows, revision, folder = result
+                    self.replace_queue(rows)
+                    if folder is not None:
+                        self.set_directory(Path(folder) if folder else None)
+                    self._set_job_revision(revision, _job_state(self.profiles.values(), self.directory))
+                    if folder == "":
+                        self._status(f"Loaded {path.name}. Choose an output folder before exporting.",
+                                     warning=True, temporary=True)
+                    else:
+                        self._status(f"Loaded {path.name}", temporary=True)
                 else:
                     self._restore_status()
             finally:
                 self.job_busy = False
                 self._enable()
                 self.flush_imports()
+            if close_after_save and not error:
+                # Recheck the live job against exactly what was written.
+                QTimer.singleShot(0, self.close)
         self.workers.start(fn, finished)
 
     def persist(self, presets=None):

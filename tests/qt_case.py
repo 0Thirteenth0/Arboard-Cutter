@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from PIL import Image
 from PySide6.QtCore import QCoreApplication, QEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from src.artboard_cutter_core.profiles import create_artwork_profiles
 from src.artboard_cutter_ui.window import Studio
@@ -51,6 +51,7 @@ class DesktopCase(unittest.TestCase):
         w = Studio()
         self.windows.append(w)
         w.message = lambda title, text, **kw: self.messages.append((title, text)) or kw.get("question", False)
+        w.ask_save_changes = lambda: QMessageBox.StandardButton.Discard
         w.show()
         self.app.processEvents()
         return w

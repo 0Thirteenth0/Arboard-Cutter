@@ -8,6 +8,8 @@ from functools import partial
 from pathlib import Path
 from threading import Event
 
+from PySide6.QtCore import QTimer
+
 from src.artboard_cutter_core.batch import (
     freeze_job,
     inspect_outputs,
@@ -296,3 +298,5 @@ class PrintActions:
             self.accept_preview(*self.deferred_preview)
         self.deferred_preview = None
         self.schedule_recovery()
+        if self._keep_snapshot and not self._closing:
+            QTimer.singleShot(0, self.close)

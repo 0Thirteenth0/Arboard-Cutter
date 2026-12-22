@@ -72,14 +72,14 @@ $version = $portable.VersionInfo.ProductVersion
 $setup = Get-Item -LiteralPath (Join-Path $PackageDirectory "ArtboardCutter-$version-Setup.exe")
 if ($setup.VersionInfo.ProductVersion.TrimEnd(' ') -ne $version) { throw 'Wrong installer version.' }
 $portableHash = (Get-FileHash -LiteralPath $portable.FullName).Hash
-$previous = '1.5.0'
+$previous = '1.6.3'
 if ([version]$version -le [version]$previous) { throw 'The upgrade candidate must be newer than the baseline.' }
-$previousHash = 'DD4D26553F286AF7F3C8656B7D6C124CA3AE66170F2FA0CF7913E673F04D86C0'
+$previousHash = 'F53B47FAC3C872E84E86D6AEE0B314D701EAF3436078A609A1B047E56A4BA2CD'
 $previousIcon = '666AA6BFB37C16E6969F249610EF983C46B649939AF0A7E062EFBD8B7B402F98'
 $previousSetup = Join-Path $work "ArtboardCutter-$previous-Setup.exe"
 $downloads = @{
-    "ArtboardCutter-$previous-Setup.exe" = '6E1A67949AAC80213A85404391939ADC709B18AE41186A0BDE0D1AA25B1A459F'
-    "ArtboardCutter-$previous-Licenses.zip" = 'C841C73674B022F812AAB412753D913D1916E5171BD8A618D43CE21E9AD491CB'
+    "ArtboardCutter-$previous-Setup.exe" = 'CDC56097067C6D276D3800A36ED8928C169F7135F5A23CD97CDA5F3F9C4AF58F'
+    "ArtboardCutter-$previous-Licenses.zip" = '2B37D808BE7B64968238498A19EBA8895154FE00F9803167F07F1C7B805FFF70'
 }
 $ProgressPreference = 'SilentlyContinue'
 foreach ($name in $downloads.Keys) {

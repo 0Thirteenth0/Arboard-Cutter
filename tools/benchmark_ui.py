@@ -127,7 +127,7 @@ class QtWindow:
         from PIL import Image
         from PySide6.QtCore import qVersion
         from PySide6.QtGui import QImage
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication, QMessageBox
 
         from src.artboard_cutter_ui import window
 
@@ -153,6 +153,7 @@ class QtWindow:
         self.zoom_by = self.canvas.zoom_by
         self.set_height = self.window.height_edit.setText
         self.resize = self.window.resize
+        self.window.ask_save_changes = lambda: QMessageBox.StandardButton.Discard
         self.close = self.window.close
         self.window.move(12, 12)
         self.window.show()

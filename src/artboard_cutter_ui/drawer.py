@@ -156,7 +156,7 @@ class Drawer(QFrame):
         if self._fold_style != fold_style:
             self.fold.setIcon(icon("down" if visible else "up", self.studio.colors["sub"]))
             self._fold_style = fold_style
-        large = visible and ((self.short and not proofs) or self.expanded)
+        large = visible and not self.studio.focus_mode and ((self.short and not proofs) or self.expanded)
         if hasattr(self.studio, "preview_area"):
             self.studio.preview_area.setVisible(not large)
         rows = 3 if self.studio.height() >= 785 else 2

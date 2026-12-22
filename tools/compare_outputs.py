@@ -143,13 +143,14 @@ def drive(name, job, out, gui):
         def done():
             return not win._export_running
     else:
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication, QMessageBox
 
         from src.artboard_cutter_ui.window import Studio
 
         app = QApplication([])
         app.setStyle("Fusion")
         win = Studio()
+        win.ask_save_changes = lambda: QMessageBox.StandardButton.Discard
         win.confirm = respond
         win.message = fail
         pump = app.processEvents

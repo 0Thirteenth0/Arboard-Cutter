@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.7.2]
+
+### Save before closing
+
+- Closing a new, recovered or edited job offers **Save**, **Don't Save** and **Cancel**. A cancelled or failed save keeps the job open. Unchanged jobs close without a prompt.
+
+### Job folders
+
+- Save and Save As remember each job’s output folder. Older jobs use the folder containing the job file when reopened. A deliberately cleared destination prompts for a folder before printing.
+
+### Workspace
+
+- Zoom around the pointer, pan with Space-drag, fit the selection with F and toggle focus mode with Tab. Pixel-scrolling touchpads can pan, zoom with Ctrl and optionally glide after a gesture.
+- Arrange artboards with edge and center snapping, alignment guides, distances and keyboard nudging. Hold Alt to move freely.
+- Added an optional navigator and dot grid, collapsible inspector sections and a count of selected artboards and panels in the export bar.
+- Reuse bounded preview layers during motion and sharpen nearby artboards when the view settles. The print pipeline and saved job format are unchanged.
+
 ## [1.6.3]
 
 ### Added

@@ -309,8 +309,9 @@ def check_desktop(app):
     from dataclasses import replace
     from time import monotonic, sleep
 
-    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
     from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QMessageBox
 
     from .backend import SAMPLE_PATH
     from .window import Studio
@@ -324,9 +325,9 @@ def check_desktop(app):
         window.set_directory(root)
         window.add_files([SAMPLE_PATH], sample=True)
 
-        def wait():
+        def wait(*, closing=False):
             deadline = monotonic() + 35
-            while not window._closed and (window.workers.pending or window.busy):
+            while not window._closed and (closing or window.workers.pending or window.busy):
                 app.processEvents()
                 if monotonic() >= deadline:
                     raise TimeoutError("The desktop self-test did not finish.")
@@ -339,6 +340,15 @@ def check_desktop(app):
         if (window.windowIcon().isNull() or window.grab().isNull() or
                 window.canvas.image.isNull() or not window.run.isEnabled()):
             raise RuntimeError("The Qt workspace failed to load the sample.")
+        job = root / "Jobs" / "Harbor.artboard-job"
+        window.save_job_path(job)
+        wait()
+        window.replace_queue([])
+        window.set_directory(root / "Other prints")
+        window.load_job_path(job)
+        wait()
+        if window.directory != root or window.folder.text() != str(root):
+            raise RuntimeError("The saved sample job did not restore its print folder.")
         window.run.click()
         wait()
         if window.profile.output_status != "Done":
@@ -425,8 +435,21 @@ def check_desktop(app):
             pixels = panel[0].get_pixmap()
             if pixels.pixel(30, 30) != (20, 50, 80):
                 raise RuntimeError("The packaged renderer changed the PNG colors.")
-        window.close()
+        closing_job = root / "Closing.artboard-job"
+        window.save_job_path(closing_job)
         wait()
+        window.height_edit.setText("72")
+
+        def choose_save():
+            dialog = app.activeModalWidget()
+            if isinstance(dialog, QMessageBox):
+                dialog.button(QMessageBox.StandardButton.Save).click()
+
+        QTimer.singleShot(0, choose_save)
+        window.close()
+        wait(closing=True)
+        if load_job(closing_job)[0].height_mm != "72":
+            raise RuntimeError("Closing did not save the latest artwork edit.")
         if not window._closed or window.session.path.exists() or window.workers.renderer.process is not None:
             raise RuntimeError("The test window did not release recovery on exit.")
 

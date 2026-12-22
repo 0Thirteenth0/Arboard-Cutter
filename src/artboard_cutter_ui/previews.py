@@ -20,6 +20,8 @@ class PreviewCache:
         self.studio = studio
         self.thumbs = {}
         self.details = OrderedDict()
+        self.refined = {}
+        self.enlarge = ()
         self.detail_bytes = 0
         self.failed = set()
         self.wanted = ()
@@ -29,9 +31,13 @@ class PreviewCache:
         self.timer.timeout.connect(self.start)
         self.refresh = QTimer(studio, singleShot=True, interval=45)
         self.refresh.timeout.connect(studio.canvas.update)
+        self.idle = QTimer(studio, singleShot=True, interval=180)
+        self.idle.timeout.connect(self.refine)
 
     def sync(self):
         live = self.studio.profiles.keys()
+        self.enlarge = ()
+        self.refined.clear()
         for key in self.thumbs.keys() - live:
             del self.thumbs[key]
         for key in self.details.keys() - live:
@@ -71,6 +77,7 @@ class PreviewCache:
         return None
 
     def remember(self, key, image, page):
+        self.refined.pop(key, None)
         self.failed.discard(key)
         self.thumbs[key] = self._small(image, self.edge)
         self._remove_detail(key)
@@ -84,7 +91,10 @@ class PreviewCache:
             self.cancel()
         self._remove_detail(key)
         self.thumbs.pop(key, None)
+        self.refined.pop(key, None)
         self.failed.discard(key)
+        self.studio.canvas.background.clear()
+        self.studio.canvas.group.clear()
         self.studio.canvas.update()
 
     def fail(self, key):
@@ -100,11 +110,35 @@ class PreviewCache:
             self.wanted = wanted
             if self.pending and self.pending[0] not in visible:
                 self.cancel()
-        if not self.pending and not self.timer.isActive():
+        if not self.pending and not self.timer.isActive() and any(
+                k not in self.thumbs and k not in self.failed and k != self.studio.active for k in visible):
             self.timer.start(0)
+        # Sharpen only a few large neighbors once the camera settles.
+        if len(visible) <= 16 and not self.idle.isActive():
+            self.idle.start()
+        elif len(visible) > 16:
+            self.idle.stop()
+            self.enlarge = ()
+            self.refined.clear()
+
+    def refine(self):
+        w, c = self.studio, self.studio.canvas
+        if (not c.scene.multi or c.settle.isActive() or c.editing_gesture or c._pan_origin
+                or w.pending or w.busy or w._closing or not c.isVisible()):
+            return
+        visible = c.scene.visible(c)
+        candidates = [k for k, box in visible.items() if k != w.active and k not in self.details
+                      and k in self.thumbs and max(box.width(), box.height()) > self.edge * 1.5]
+        candidates.sort(key=lambda k: (visible[k].center()-c._center()).manhattanLength())
+        self.enlarge = tuple(candidates[:3])
+        for k in self.refined.keys() - set(self.enlarge):
+            del self.refined[k]
+        self.start()
 
     def cancel(self):
         self.timer.stop()
+        self.idle.stop()
+        self.enlarge = ()
         if self.pending:
             self.pending[1].set()
 
@@ -115,10 +149,18 @@ class PreviewCache:
             return
         key = next((k for k in self.wanted if k in w.profiles and k != w.active
                     and k not in self.thumbs and k not in self.failed), None)
-        if key is None:
-            return
+        refining = key is None
+        if refining:
+            if w.pending or w.canvas.settle.isActive() or w.canvas.editing_gesture or w.canvas._pan_origin:
+                return
+            key = next((k for k in self.enlarge if k in self.wanted and k in w.profiles and k != w.active
+                        and k not in self.refined and k in self.thumbs and k not in self.details), None)
+            if key is None:
+                return
         profile = w.profiles[key]
         path, index, edge = Path(profile.file_path), profile.source_page_index, self.edge
+        if refining:
+            edge = 1024
         cancel = Event()
         self.pending = key, cancel
 
@@ -132,7 +174,10 @@ class PreviewCache:
         def finished(image, error):
             self.pending = None
             if not w._closing and not cancel.is_set() and w.profiles.get(key) is profile and key != w.active:
-                if error:
+                if refining:
+                    if key in self.enlarge:
+                        self.refined[key] = None if error else image
+                elif error:
                     self.fail(key)
                     w.log(f"[WARN] Thumbnail unavailable for {path}: {error}")
                 else:

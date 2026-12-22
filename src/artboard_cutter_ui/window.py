@@ -44,7 +44,10 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self._icons = []
         self._syncing = True
         self._closing = self._keep_snapshot = self._closed = False
+        self._asking_close = False
         self._valid = False
+        self.focus_mode = False
+        self._return_inspector = None
         self._feedback = ""
         self.pending = set()
         self.workers = Workers(self)
@@ -58,6 +61,7 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.colors = PALETTES[self.theme]
         self.canvas = Canvas()
         self.canvas.selectionRequested.connect(self.select_artboard)
+        self.canvas.restoreRequested.connect(self._restore_selection)
         self.canvas.widthsChanged.connect(self._drag_widths)
         self.canvas.gestureStarted.connect(self._remember_layout)
         self.canvas.gestureCancelled.connect(self._restore_layout)
@@ -92,7 +96,7 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
             ("Ctrl+O", self.open_file), ("Ctrl+S", self.save_job_dialog), ("Ctrl+L", self.load_job_dialog),
             ("Shift+S", self.save_job_dialog), ("Ctrl+Shift+S", self.save_job_as),
             ("Ctrl+E", self.export), ("Ctrl+Return", self.export), ("Ctrl+Enter", self.export),
-            ("Ctrl+0", self.canvas.fit), ("Ctrl+J", self.drawer.queue_tab.click),
+            ("Ctrl+0", self.canvas.fit), ("Ctrl+J", self._toggle_queue),
             ("Ctrl+A", self.select_all_boards),
             ("Ctrl+1", self.canvas.focus_artboard), ("Ctrl+Shift+A", self.canvas.arrange),
             ("Alt+D", self.edit_folder),
@@ -147,6 +151,8 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.doc_icon.setVisible(width >= 870)
         self.show_guides.setText("" if compact else " Guides")
         self.mode.setFixedWidth(144 if width < 970 else 185)
+        self.exit_focus.move(max(0, width - 158), 10)
+        self.summary.setVisible(width >= 1080 and bool(self.tree.checked) and not self._exporting)
 
     def button(self, text, tip, action, glyph=None, kind=""):
         item = QPushButton(text)
@@ -221,6 +227,10 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         menu.addAction("Retry / Resume", self.retry).setEnabled(not self.busy)
         menu.addAction("Auto-arrange artboards    Ctrl+Shift+A", self.canvas.arrange).setEnabled(
             not self.busy and self.canvas.scene.multi)
+        glide = menu.addAction("Trackpad momentum")
+        glide.setCheckable(True)
+        glide.setChecked(self.canvas.glide)
+        glide.toggled.connect(lambda on: setattr(self.canvas, "glide", on))
         menu.addAction("Open logs folder", self.open_logs)
         menu.addSeparator()
         menu.addAction("Open Harbor sample", lambda: self.add_files([SAMPLE_PATH], sample=True)).setEnabled(not self.busy)
@@ -250,7 +260,9 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
             "and move one edge independently. The reference point stays fixed when you type a new size.\n\n"
             "A join anywhere along a side applies overlap to the entire side. Left puts horizontal overlap "
             "on the lower piece. Sides without joins use bleed. Marks print only in outside bleed. "
-            "Click a print piece to locate it. Middle-drag to pan and scroll to zoom.\n\n"
+            "Click a print piece to locate it. Middle-drag or Space-drag to pan. Wheel to zoom. "
+            "With canvas focus, press F to fit the selection, Tab for focus mode or arrows to nudge "
+            "by 1 mm (Shift for 10 mm). Hold Alt to bypass artboard snapping. Double-click blank space to fit all.\n\n"
             "Ctrl+O    Add files\nCtrl+L    Load job\nShift+S or Ctrl+S    Save job\n"
             "Ctrl+Shift+S    Save As in the output folder\nCtrl+Enter    Export selected\n"
             "Ctrl+J    Toggle file list\nCtrl+0    Fit all\nCtrl+1    Focus artwork\n"
@@ -314,7 +326,7 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.canvas.zoomChanged.connect(lambda z: self.zoom_label.setText(f"{z:.0%}"))
         divider = line(True)
         divider.setFixedHeight(18)
-        self.fit_button = self.button(" Fit", "Fit all artboards   Ctrl+0", self.canvas.fit, "fit")
+        self.fit_button = self.button(" Fit", "Fit all artboards   Ctrl+0", self.canvas.fit_view, "fit")
         for item in (self.button("", "Zoom out", lambda: self.canvas.smooth_zoom(1/1.2), "minus"),
                      self.zoom_label, self.button("", "Zoom in", lambda: self.canvas.smooth_zoom(1.2), "plus"),
                      divider, self.fit_button):
@@ -325,6 +337,22 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
             sample.setFixedSize(25, 12)
         self.legend = row(band, label("Overlap", "sub"), bleed, label("Bleed", "sub"), spacing=9)
         lower.layout().addWidget(self.legend)
+        lower.layout().addSpacing(6)
+        lower.layout().addWidget(line(True))
+        self.grid_button = self.button("", "Dot grid", self._canvas_tools, "grid")
+        self.snap_button = self.button("", "Snap artboards to edges and centers   Hold Alt to bypass",
+                                       self._canvas_tools, "snap")
+        self.map_button = self.button("", "Navigator   Click or drag to pan", self._canvas_tools, "map")
+        for item in (self.grid_button, self.snap_button, self.map_button):
+            item.setCheckable(True)
+            lower.layout().addWidget(item)
+        self.snap_button.setChecked(True)
+        lower.layout().addWidget(self.button("", "Focus mode   Tab", self._focus_mode, "focus"))
+        self.canvas.focusRequested.connect(self._focus_mode)
+        self.exit_focus = self.button(" Exit focus   Tab", "Return to workspace", self._focus_mode, "focus", "outline")
+        self.exit_focus.setParent(self.canvas)
+        self.exit_focus.setFixedWidth(144)
+        self.exit_focus.hide()
         area.layout().addWidget(lower)
         self.welcome = box("welcome", vertical=True, margins=(25, 23, 25, 24), spacing=10)
         self.welcome.setFixedSize(420, 212)
@@ -347,6 +375,36 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         overlay.addWidget(self.welcome, 0, Qt.AlignmentFlag.AlignCenter)
         return area
 
+    def _canvas_tools(self):
+        self.canvas.grid = self.grid_button.isChecked()
+        self.canvas.snap = self.snap_button.isChecked()
+        self.canvas.map.enabled = self.map_button.isChecked()
+        self.canvas.setFocus()
+        self.canvas.update()
+
+    def _toggle_queue(self):
+        if self.focus_mode:
+            self._focus_mode()
+        self.drawer.queue_tab.click()
+
+    def _focus_mode(self):
+        if self.canvas.editing_gesture:
+            return
+        self.focus_mode = not self.focus_mode
+        if self.focus_mode:
+            self._return_inspector = self.active if self.canvas.inspector_open else None
+            self.show_inspector(False)
+        self.header.setVisible(not self.focus_mode)
+        self.drawer.setVisible(not self.focus_mode)
+        self.drawer._fit()
+        self.top.setVisible(not self.focus_mode and bool(self.profile))
+        self.lower.setVisible(not self.focus_mode and bool(self.profile))
+        self.exit_focus.setVisible(self.focus_mode)
+        self.canvas.map.enabled = not self.focus_mode and self.map_button.isChecked()
+        self.canvas.setFocus()
+        if not self.focus_mode and self._return_inspector == self.active and self.tree.checked == {self.active}:
+            self.show_inspector(True)
+
     def _guides(self):
         self.canvas.guides = self.show_guides.isChecked()
         if not self.canvas.guides:
@@ -355,7 +413,20 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.canvas.update()
 
     def _toggle_inspector(self):
+        if self.focus_mode:
+            self._focus_mode()
+            self.show_inspector(True)
+            return
         self.show_inspector(not self.canvas.inspector_open)
+
+    def _restore_selection(self, keys, inspector, proof):
+        if self.busy or self.tree.checked or not keys.issubset(self.profiles):
+            return
+        self.tree.replace_checked(keys)
+        self.tree.highlight_keys(self.tree.checked)
+        if inspector:
+            self.show_inspector(True)
+            self.canvas.select_proof(proof)
 
     def select_artboard(self, selected, anchor=None):
         self.pick_boards({self.active} if selected and self.profile else set())
@@ -363,6 +434,9 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
     def show_inspector(self, visible):
         """Opening or closing the settings panel alone leaves the print set intact."""
         canvas = self.canvas
+        if self.focus_mode and visible:
+            self._return_inspector = self.active
+            return
         visible = visible and self.profile is not None
         if visible == canvas.inspector_open:
             return
@@ -382,6 +456,9 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape and self.canvas.cancel_drag():
+            return
+        if event.key() == Qt.Key.Key_Escape and self.focus_mode:
+            self._focus_mode()
             return
         if event.key() == Qt.Key.Key_Escape and (
                 self.canvas.selected_boards or self.canvas.inspector_open or self.select_after_imports):
@@ -411,8 +488,9 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.run = self.button(" Export selected", "Export selected   Ctrl+Enter", self._run, "export", "action")
         self.run.setFixedHeight(42)
         self.run.setMinimumWidth(180)
+        self.summary = label("", "summary")
         self.mode.setFixedSize(185, 40)
-        for widget in (self.browse, info, self.view_folder, self.retry_button, self.mode, self.run):
+        for widget in (self.browse, info, self.view_folder, self.retry_button, self.summary, self.mode, self.run):
             bar.layout().addWidget(widget, int(widget is info))
         return bar
 
@@ -443,8 +521,12 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         loaded = self.profile is not None
         self.welcome.setVisible(not loaded)
         self.welcome.setEnabled(idle)
-        self.top.setVisible(loaded)
-        self.lower.setVisible(loaded)
+        if self.focus_mode and not loaded:
+            self._focus_mode()
+        self.top.setVisible(loaded and not self.focus_mode)
+        self.lower.setVisible(loaded and not self.focus_mode)
+        self.snap_button.setEnabled(self.canvas.scene.multi)
+        self.map_button.setEnabled(self.canvas.scene.multi)
         self.toggle_inspector.setEnabled(loaded)
         self.canvas.can_move = idle
         self.fit_button.setText(" Fit all" if self.canvas.scene.multi else " Fit")
@@ -467,6 +549,7 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.canvas.editable = bool(idle and self._valid and self.profile and
                                     self.profile.pending_panel_count is None)
         self.progress.setVisible(self._exporting)
+        self.summary.setVisible(self.width() >= 1080 and bool(self.tree.checked) and not self._exporting)
         if self._exporting:
             self.run.setText(" Cancel export")
             self.run.setToolTip("Cancel export")
@@ -477,12 +560,24 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
                                 and (self._valid or self.active not in self.tree.checked))
             self.run.setText(" Export selected")
             detail = f"{checked} artboard{'s' if checked != 1 else ''}"
-            if checked == 1 and self.active in self.tree.checked:
-                n = len(self.canvas.panels)
-                if n and self._valid:
-                    detail += f" · {n} panel{'s' if n != 1 else ''}"
+            if checked:
+                pieces = self._piece_count()
+                if pieces:
+                    detail += f" · {pieces} panel{'s' if pieces != 1 else ''}"
+            self.summary.setText(detail)
             self.run.setToolTip(f"Export selected · {detail}   Ctrl+Enter" if checked else
                                 "Select an artboard or press Ctrl+A to select all")
+
+    def _piece_count(self):
+        count = 0
+        for key in self.tree.checked:
+            board = self.canvas.scene.boards.get(key)
+            if (not board or not board.valid or key in self.invalid_totals
+                    or key == self.active and not self._valid or self.profiles[key].pending_panel_count is not None):
+                return None
+            cuts = self.profiles[key].cuts
+            count += cuts.count if cuts else len(board.seams) + 1
+        return count
 
     def select_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Choose output folder", str(self.directory or ""))
@@ -565,6 +660,31 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
     def confirm(self, title, text):
         return self.message(title, text, question=True)
 
+    def ask_save_changes(self):
+        button = QMessageBox.StandardButton
+        dialog = QMessageBox(self)
+        dialog.setOption(QMessageBox.Option.DontUseNativeDialog)
+        dialog.setWindowTitle("Save changes?")
+        dialog.setIcon(QMessageBox.Icon.Question)
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        if self.job_revision:
+            dialog.setText(f"Save changes to “{self.job_revision.path.name}”?")
+        else:
+            dialog.setText("Save this job before closing?")
+        dialog.setInformativeText("You can recover the interrupted export on your next launch." if self._keep_snapshot
+                                  else "Your changes will be lost if you don't save.")
+        dialog.setStandardButtons(button.Save | button.Discard | button.Cancel)
+        dialog.button(button.Discard).setText("Don't Save")
+        for choice in dialog.buttons():
+            choice.setObjectName("action" if choice == dialog.button(button.Save) else "outline")
+            choice.style().polish(choice)
+            choice.setMinimumSize(84, 32)
+        dialog.setDefaultButton(button.Save)
+        dialog.setEscapeButton(dialog.button(button.Cancel))
+        result = dialog.exec()
+        dialog.deleteLater()
+        return result
+
     def warn(self, title, text):
         self.log(f"[WARN] {title} · {text}")
         self._status(text.splitlines()[0] if text else title, True)
@@ -578,17 +698,51 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         elif not self.profiles and not self.pending:
             self.workers.release_renderer()
 
+    def _ready_to_close(self):
+        if self._saving or (self.save_after_imports and not self._exporting):
+            self._close_after_save = True
+            return False
+        if self.job_busy and (self.profiles or self.pending):
+            self._status("Wait for the job to finish loading before closing.", temporary=True)
+            return False
+        if self._exporting:
+            if self._keep_snapshot or not self.confirm(
+                "Export in progress", "Stop exporting and close? You can recover this queue on the next launch."
+            ):
+                return False
+            if self._exporting:
+                self._keep_snapshot = True
+                self.cancel_export()
+                return False
+        if self.canvas.editing_gesture:
+            self._status("Release the mouse or press Esc before closing.", temporary=True)
+            return False
+        if not self.piece_editor.apply_fields():
+            return False
+        if not self.has_unsaved_changes():
+            return True
+        answer = self.ask_save_changes()
+        if answer == QMessageBox.StandardButton.Save:
+            self.save_before_close()
+            return False
+        return answer == QMessageBox.StandardButton.Discard
+
     def closeEvent(self, event):
         if self._closed:
             event.accept()
             return
-        if self._exporting and not self._closing:
-            if not self.confirm("Export in progress",
-                                "Cancel safely and close? You can recover this queue on the next launch."):
-                event.ignore()
+        if not self._closing:
+            event.ignore()
+            if self._asking_close:
                 return
-            self._keep_snapshot = True
-            self.cancel_export()
+            self._asking_close = True
+            try:
+                if not self._ready_to_close():
+                    if not (self._exporting or self._close_after_save):
+                        self._keep_snapshot = False
+                    return
+            finally:
+                self._asking_close = False
         self._closing = True
         self._cancel_preview()
         self.canvas.cache.cancel()

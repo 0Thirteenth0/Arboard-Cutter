@@ -14,6 +14,7 @@ from src.artboard_cutter_core.cuts import build_layout
 from src.artboard_cutter_core.layout import format_panel_label, parse_widths_list
 
 from .cut_canvas import draw_sheets
+from .workspace import Alignment
 
 
 @dataclass
@@ -25,6 +26,8 @@ class BoardPress:
     origins: dict[str, QPointF] = field(default_factory=dict)
     box: QRectF | None = None
     hits: frozenset[str] = frozenset()
+    alignment: Alignment | None = None
+    outlines: dict[str, QRectF] = field(default_factory=dict)
 
 
 @dataclass
@@ -80,6 +83,7 @@ class BoardScene:
         self.rects = {}
         self.width = self.height = 1.
         self.gap = 0.
+        self.revision = 0
 
     @property
     def multi(self):
@@ -104,6 +108,7 @@ class BoardScene:
             self.arrange()
 
     def arrange(self):
+        self.revision += 1
         self.rects.clear()
         if not self.multi:
             return
@@ -155,6 +160,7 @@ class BoardScene:
         return area
 
     def recenter(self):
+        self.revision += 1
         bounds = self.bounds()
         self.width, self.height = bounds.width(), bounds.height()
         center = bounds.center()
@@ -181,11 +187,11 @@ class BoardScene:
             if world.intersects(rect):
                 yield key
 
-    def visible(self, canvas):
+    def visible(self, canvas, area=None):
         if not self.multi:
             return {}
         scale, center = canvas.scale, canvas._center() + canvas.pan
-        viewport = QRectF(canvas.rect()).adjusted(-4, -4, 4, 30)
+        viewport = (area or QRectF(canvas.rect())).adjusted(-6, -8, 6, 30)
         visible = {key: self.rect(key, scale, center) for key in self.intersecting(canvas, viewport)}
         if self.active in visible:
             visible[self.active] = visible.pop(self.active)
@@ -203,7 +209,8 @@ class BoardScene:
                 return self.active, "art"
         else:
             scale = canvas.scale
-            visible = self.visible(canvas)
+            # Keep the same label padding and stacking order as the painter.
+            visible = self.visible(canvas, QRectF(pos.x() - 1, pos.y() - 1, 2, 2))
             for key, rect in reversed(visible.items()):
                 if rect.contains(pos):
                     return key, "art"
@@ -212,30 +219,37 @@ class BoardScene:
                     return key, "name"
         return None
 
-    def draw(self, canvas, painter, cache):
-        visible = self.visible(canvas)
-        cache.request(visible)
+    def draw(self, canvas, painter, visible, *, moving=False):
+        cache = canvas.cache
         painter.save()
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not moving)
         font = QFont("Segoe UI")
         font.setPixelSize(12)
         painter.setFont(font)
         metrics = painter.fontMetrics()
         scale = canvas.scale
-        highlighted = canvas.highlighted_boards
+        highlighted = canvas.selected_boards if moving else canvas.highlighted_boards
         for key, box in visible.items():
             b, profile = self.boards[key], self.profiles[key]
             current = key == self.active
             selected = key in highlighted
             header = self.header(box, scale)
+            if box.width() >= 56 and box.height() >= 30:
+                painter.fillRect(box.adjusted(1, 3, 2, 4), QColor(0, 0, 0, 48))
+                painter.fillRect(box.adjusted(0, 1, 1, 2), QColor(0, 0, 0, 67))
             if not header.isEmpty():
                 self._label(painter, metrics, header, profile, b, selected)
             if selected:
                 painter.setPen(QPen(QColor("#80cdff"), 2))
                 painter.drawRect(box.adjusted(-2, -2, 2, 2))
+            elif key == canvas.hovered_board and not moving:
+                painter.setPen(QPen(QColor("#95b7d0"), 1))
+                painter.drawRect(box.adjusted(-1, -1, 1, 1))
             if current and canvas.options and not canvas.image.isNull():
                 continue
             thumb = cache.thumbnail(key)
+            if not moving and max(box.width(), box.height()) > cache.edge:
+                thumb = cache.details[key][0] if key in cache.details else cache.refined.get(key) or thumb
             if thumb is None:
                 painter.fillRect(box, QColor("#344151"))
                 if box.width() > 66 and box.height() > 20:

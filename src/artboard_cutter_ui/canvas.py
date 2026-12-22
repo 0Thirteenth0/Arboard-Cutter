@@ -7,10 +7,12 @@ from itertools import pairwise
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QLineF,
     QPointF,
     QRectF,
     Qt,
+    QTimer,
     QVariantAnimation,
     Signal,
 )
@@ -33,6 +35,7 @@ from src.artboard_cutter_core.studio_window import client_animation_enabled
 
 from . import cut_canvas, rulers
 from .boards import BoardPress, BoardScene
+from .workspace import Alignment, MotionLayer, Navigator, bounds
 
 
 def preview_image(image):
@@ -53,6 +56,7 @@ class Canvas(QWidget):
     boardsMoved = Signal()
     previewChanged = Signal()
     selectionRequested = Signal(bool, QPointF)
+    restoreRequested = Signal(object, bool, int)
     proofChanged = Signal(int)
     pieceSelected = Signal(int)
     cutsChanged = Signal(object, int)
@@ -62,6 +66,7 @@ class Canvas(QWidget):
     gestureCancelled = Signal()
     gestureEnded = Signal()
     zoomChanged = Signal(float)
+    focusRequested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -76,9 +81,22 @@ class Canvas(QWidget):
         self.scene = BoardScene()
         self.cache = None
         self._board_press: BoardPress | None = None
+        self._blank_click = None
         self.can_move = True
         self.zoom = 1.0
         self.pan = QPointF()
+        self.snap = True
+        self.grid = False
+        self.hand = False
+        self.hovered_board = None
+        self.background = MotionLayer()
+        self.group = MotionLayer()
+        self.settle = QTimer(self, singleShot=True, interval=95)
+        self.settle.timeout.connect(self._rest)
+        self._flight = None
+        self._touch_delta = QPointF()
+        self.glide = False
+        self.map = Navigator()
         self.guides = True
         self.show_marks = True
         self.editable = True
@@ -90,6 +108,7 @@ class Canvas(QWidget):
         self.motion.setDuration(115)
         self.motion.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.motion.valueChanged.connect(self._zoom_frame)
+        self.motion.finished.connect(self._rest)
         self.cut_drag = None
         self.cut_moved = False
         self.cut_error = ""
@@ -108,6 +127,7 @@ class Canvas(QWidget):
         return self.selected_boards | press.hits if press and press.box is not None else self.selected_boards
 
     def set_colors(self, colors):
+        self._stop_motion()
         self.colors = colors
         self.tile = QPixmap(20, 20)
         self.tile.fill(QColor(colors["desk"]))
@@ -117,11 +137,15 @@ class Canvas(QWidget):
         self.update()
 
     def set_image(self, image):
+        self.background.clear()
+        self.group.clear()
         self.image = image
         self.update()
         self.previewChanged.emit()
 
     def clear_image(self, message):
+        self._blank_click = None
+        self._stop_motion()
         self._end_drag()
         self.options = None
         self.panels.clear()
@@ -144,6 +168,7 @@ class Canvas(QWidget):
         self.update()
 
     def set_layout(self, options):
+        self._stop_motion()
         self.panels, self.page_w, _ = build_layout(
             options.widths_mm, options.height_mm, options.bleed_mm, options.overlap_mm, options.overlap_mode,
             options.cuts)
@@ -216,7 +241,7 @@ class Canvas(QWidget):
         return None
 
     def fit(self):
-        self.motion.stop()
+        self._stop_motion()
         self._end_drag()
         self.zoom, self.pan = 1., QPointF()
         self.zoomChanged.emit(self.zoom)
@@ -232,61 +257,116 @@ class Canvas(QWidget):
         self.fit()
         self.boardsMoved.emit()
 
-    def focus_artboard(self):
+    def focus_artboard(self, *, animate=False, selection=False):
         key = self.scene.active
-        if key not in self.scene.rects:
-            self.fit()
+        if key not in self.scene.rects or (selection and not self.selected_boards):
+            if animate:
+                self.fit_view()
+            else:
+                self.fit()
             return
-        self.motion.stop()
+        self._stop_motion()
         self._end_drag()
         rect = self.scene.rects[key]
+        if selection and self.selected_boards:
+            rect = bounds(self.scene.rects[k] for k in self.selected_boards if k in self.scene.rects)
+            if rect.isEmpty():
+                return
         target = min(max(1, self.width()-110)/rect.width(), max(1, self.height()-100)/rect.height())
-        self.zoom = self._limit_zoom(target * self.zoom / self.scale)
-        self.pan = -rect.center() * self.scale
-        self.zoomChanged.emit(self.zoom)
+        zoom = self._limit_zoom(target * self.zoom / self.scale)
+        self._travel(zoom, -rect.center() * (self.scale * zoom / self.zoom), animate)
+
+    def fit_view(self):
+        if not self.editing_gesture and not self._pan_origin:
+            self._travel(1., QPointF(), True)
+
+    def _rest(self):
+        self.settle.stop()
+        self.background.clear()
+        self.group.clear()
         self.update()
+
+    def _stop_motion(self):
+        self.motion.stop()
+        self._touch_delta = QPointF()
+        self._flight = None
+        self._rest()
+
+    def _travel(self, zoom, pan, animate, *, wheel=False):
+        self.motion.stop()
+        self._flight = None
+        if not animate or not client_animation_enabled() or getattr(self.window(), "theme", "") == "High Contrast":
+            self._view(zoom, pan)
+            return
+        # Give a stream of quick ticks immediate feedback, even between animation frames.
+        if wheel:
+            self._view(self.zoom + .22 * (zoom-self.zoom), self.pan + (pan-self.pan)*.22)
+        self._flight = (self.zoom, self.pan, zoom, pan)
+        self.motion.setDuration(86 if wheel else 145)
+        self.motion.setStartValue(0.)
+        self.motion.setEndValue(1.)
+        self.motion.start()
 
     def _limit_zoom(self, value):
         return max(.01, min(value, 64.)) if self.scene.multi else max(.25, min(value, 8.))
 
-    def smooth_zoom(self, factor):
+    def smooth_zoom(self, factor, anchor=None):
         if self.cut_drag or self._drag or self._pan_origin or self._board_press:
             return
-        if not client_animation_enabled() or getattr(self.window(), "theme", "") == "High Contrast":
-            self.zoom_by(factor)
-            return
-        base = self.motion.endValue() if self.motion.state() == self.motion.State.Running else self.zoom
-        self.motion.stop()
-        self.motion.setStartValue(self.zoom)
-        self.motion.setEndValue(self._limit_zoom(base * factor))
-        self.motion.start()
+        base = self._flight[2] if self._flight and self.motion.state() == self.motion.State.Running else self.zoom
+        zoom = self._limit_zoom(base * factor)
+        self._travel(zoom, self._anchored(zoom, anchor), True, wheel=anchor is not None)
 
-    def _zoom_frame(self, target):
-        self._apply_zoom(target, None)
+    def _zoom_frame(self, t):
+        if self._flight:
+            z, p, target, end = self._flight
+            self._view(z + (target-z)*t, p + (end-p)*t)
 
     def zoom_by(self, factor, anchor=None):
         self.motion.stop()
         if self.cut_drag or self._drag or self._pan_origin or self._board_press:
             return
         target = self._limit_zoom(self.zoom * factor)
-        self._apply_zoom(target, anchor)
+        self._view(target, self._anchored(target, anchor))
 
-    def _apply_zoom(self, target, anchor):
+    def _anchored(self, target, anchor):
         delta = QPointF() if anchor is None else anchor - self._center()
-        self.pan = delta + (self.pan - delta) * (target / self.zoom)
-        self.zoom = target
+        return delta + (self.pan - delta) * (target / self.zoom)
+
+    def _view(self, target, pan):
+        changed = target != self.zoom
+        self.zoom, self.pan = target, pan
         self._bound_pan()
         self._hover = None
-        self.zoomChanged.emit(self.zoom)
+        self._set_hover(None)
+        if changed:
+            self.zoomChanged.emit(self.zoom)
+        self.settle.start()
         self.update()
 
     def wheelEvent(self, event):
-        delta = event.angleDelta().y() or event.pixelDelta().y()
-        if delta:
-            self.zoom_by(1.12 ** max(-32, min(32, delta / 120)), event.position())
         event.accept()
+        if self.editing_gesture or self._pan_origin:
+            return
+        pixels = event.pixelDelta()
+        if event.phase() == Qt.ScrollPhase.ScrollEnd:
+            if self.glide and not self._touch_delta.isNull():
+                self._travel(self.zoom, self.pan + self._touch_delta*2., True)
+            self._touch_delta = QPointF()
+        elif not pixels.isNull() and not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.motion.stop()
+            self._touch_delta = (QPointF(pixels) if event.phase() == Qt.ScrollPhase.ScrollUpdate
+                                 else QPointF())
+            self._view(self.zoom, self.pan + QPointF(pixels))
+        else:
+            self._touch_delta = QPointF()
+            ticks = (event.angleDelta().y() if pixels.isNull() else pixels.y()) / 120
+            if ticks:
+                zoom = self.smooth_zoom if pixels.isNull() else self.zoom_by
+                zoom(1.12 ** max(-32, min(32, ticks)), event.position())
 
     def resizeEvent(self, event):
+        self._stop_motion()
         self._end_drag()
         self._bound_pan()
         super().resizeEvent(event)
@@ -304,6 +384,9 @@ class Canvas(QWidget):
         return True
 
     def _end_drag(self, *, cancel=False):
+        self.map.dragging = False
+        self.background.clear()
+        self.group.clear()
         if self._board_press:
             for key, original in self._board_press.origins.items():
                 if key in self.scene.rects:
@@ -335,7 +418,21 @@ class Canvas(QWidget):
                                     <= getattr(p, "content_bottom", self.page_h)), -1))
 
     def mousePressEvent(self, event):
+        self._blank_click = None
         if self._board_press or self._pan_origin or self.cut_drag or self._drag:
+            return
+        self._stop_motion()
+        self._set_hover(None)
+        if self.map.frame(self).contains(event.position()) and event.button() == Qt.MouseButton.LeftButton:
+            self.map.dragging = True
+            self._pan_origin = (event.position(), self.pan, event.button())
+            self._panning = True
+            self.map.center_on(self, event.position())
+            return
+        if self.hand and event.button() == Qt.MouseButton.LeftButton:
+            self._pan_origin = (event.position(), self.pan, event.button())
+            self._panning = True
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
             return
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position()
@@ -383,7 +480,7 @@ class Canvas(QWidget):
             self._panning = False
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
-    def _drag_board(self, pos):
+    def _drag_board(self, pos, modifiers):
         press = self._board_press
         delta = pos - press.start
         if press.box is None and not press.origins and delta.manhattanLength() < 4:
@@ -396,19 +493,29 @@ class Canvas(QWidget):
             press.hits = frozenset(self.scene.intersecting(self, press.box))
             self.update()
         elif self.can_move and press.part != "toggle" and press.key in self.scene.rects:
+            previous = None
             if not press.origins:
                 keys = self.selected_boards if press.key in self.selected_boards else (press.key,)
-                press.origins = {key: self.scene.rects[key].topLeft() for key in keys}
+                press.origins = {k: rect.topLeft() for k, rect in self.scene.rects.items() if k in keys}
+                press.alignment = Alignment(self.scene.rects, press.origins)
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            offset = delta / self.scale
+            elif len(press.origins) < 12:
+                previous = press.alignment.damage(self, press)
+            snap = self.snap and not modifiers & Qt.KeyboardModifier.AltModifier
+            offset = press.alignment.move(delta / self.scale, self.scale, snap)
             for key, original in press.origins.items():
                 self.scene.rects[key].moveTopLeft(original + offset)
-            self.update()
+            if previous is None:
+                self.update()
+            else:
+                self.update(previous | press.alignment.damage(self, press))
 
     def mouseMoveEvent(self, event):
         pos = event.position()
-        if self._board_press:
-            self._drag_board(pos)
+        if self.map.dragging:
+            self.map.center_on(self, pos)
+        elif self._board_press:
+            self._drag_board(pos, event.modifiers())
         elif self.cut_drag:
             cut_canvas.move(self, event)
         elif self._pan_origin:
@@ -436,6 +543,10 @@ class Canvas(QWidget):
             if changed != self.options.widths_mm:
                 self.widthsChanged.emit(changed)
                 self._drag_layout = self.options
+        elif self.map.frame(self).contains(pos):
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        elif self.hand:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
         elif self.scene.multi and self._board_hover(pos):
             return
         elif self.options and self.options.cuts:
@@ -447,8 +558,17 @@ class Canvas(QWidget):
                 self.setCursor(Qt.CursorShape.SplitHCursor if hit is not None else Qt.CursorShape.ArrowCursor)
                 self.update()
 
+    def _set_hover(self, key):
+        if self.hovered_board != key:
+            for k in (self.hovered_board, key):
+                if k in self.scene.rects:
+                    rect = self.scene.rect(k, self.scale, self._center()+self.pan)
+                    self.update(rect.adjusted(-4, -4, 4, 4).toAlignedRect())
+            self.hovered_board = key
+
     def _board_hover(self, pos):
         hit = self.scene.hit(self, pos)
+        self._set_hover(hit[0] if hit else None)
         if hit and (hit[0] != self.scene.active or hit[1] != "art" or not self.inspector_open):
             self.setCursor(Qt.CursorShape.OpenHandCursor)
             self._hover = None
@@ -458,19 +578,32 @@ class Canvas(QWidget):
         return False
 
     def mouseDoubleClickEvent(self, event):
+        if self.map.frame(self).contains(event.position()):
+            self.mousePressEvent(event)
+            return
         if event.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier):
             self.mousePressEvent(event)
             return
-        if self.scene.multi and event.button() == Qt.MouseButton.LeftButton:
+        if self.scene.boards and not self.hand and event.button() == Qt.MouseButton.LeftButton:
             hit = self.scene.hit(self, event.position())
-            if hit:
+            if not hit:
+                if self._blank_click:
+                    # The first release of a native double click is a normal
+                    # blank click. Fitting the camera should preserve the print set.
+                    revision, keys, inspector, proof = self._blank_click
+                    self._blank_click = None
+                    if revision == self.scene.revision:
+                        self.restoreRequested.emit(keys, inspector, proof)
+                self.fit_view()
+                return
+            if self.scene.multi:
                 self.boardPicked.emit(hit[0])
-                self.focus_artboard()
+                self.focus_artboard(animate=True)
                 return
         super().mouseDoubleClickEvent(event)
 
     def _release_board(self, event):
-        self._drag_board(event.position())
+        self._drag_board(event.position(), event.modifiers())
         press = self._board_press
         if press.part == "toggle":
             self._end_drag()
@@ -487,14 +620,9 @@ class Canvas(QWidget):
             return
         if press.origins and self.can_move:
             # Refit the world bounds, leaving the current screen transform intact.
-            scale = self.scale
-            center = self.scene.recenter()
-            self.zoom = self._limit_zoom(self.zoom * scale / self.scale)
-            self.pan += center * scale
-            self.zoomChanged.emit(self.zoom)
             press.origins.clear()
             self._end_drag()
-            self.boardsMoved.emit()
+            self._moved()
             return
         self._end_drag()
         if ((event.position() - press.start).manhattanLength() >= 4
@@ -524,18 +652,81 @@ class Canvas(QWidget):
             if handle_click or (click and inside):
                 self._pick_artwork(pos)
             elif click:
+                self._blank_click = (self.scene.revision, self.selected_boards, self.inspector_open, self.proof_index)
                 self.selectionRequested.emit(False, pos)
             if error:
                 self.cutError.emit(error)
 
     def leaveEvent(self, event):
+        self._set_hover(None)
         if not self.cut_drag and not self._drag and not self._pan_origin and not self._board_press:
             self._end_drag()
         super().leaveEvent(event)
 
+    def _moved(self):
+        scale = self.scale
+        center = self.scene.recenter()
+        self.zoom = self._limit_zoom(self.zoom * scale / self.scale)
+        self.pan += center * scale
+        self.zoomChanged.emit(self.zoom)
+        self.boardsMoved.emit()
+        self.update()
+
+    def event(self, event):
+        if (event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Tab
+                and not event.modifiers() and self.scene.boards and not self.editing_gesture
+                and not self._pan_origin):
+            if not event.isAutoRepeat():
+                self.focusRequested.emit()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if self.editing_gesture or self._pan_origin or not self.scene.boards:
+            return super().keyPressEvent(event)
+        key = event.key()
+        if not event.modifiers() and key == Qt.Key.Key_Space:
+            self._stop_motion()
+            self.hand = True
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            return
+        if not event.modifiers() and key == Qt.Key.Key_F:
+            self.focus_artboard(animate=True, selection=True)
+            return
+        arrows = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0),
+                  Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}
+        if (key in arrows and self.scene.multi and self.can_move and self.selected_boards
+                and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier)):
+            self._stop_motion()
+            step = 10 if event.modifiers() else 1
+            for k in self.selected_boards:
+                self.scene.rects[k].translate(QPointF(*arrows[key])*step)
+            self._moved()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self.hand = False
+            if not self._pan_origin:
+                self.unsetCursor()
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event):
+        if self.hand:
+            self.hand = False
+            self.unsetCursor()
+        super().focusOutEvent(event)
+
     def paintEvent(self, event):
-        with QPainter(self) as p:
-            p.drawTiledPixmap(self.rect(), self.tile)
+        self.paint_surface(self)
+
+    def paint_surface(self, surface):
+        with QPainter(surface) as p:
+            if self.grid:
+                p.drawTiledPixmap(self.rect(), self.tile)
+            else:
+                p.fillRect(self.rect(), QColor(self.colors["desk"]))
             self._draw_artwork(p)
             if (not self.scene.multi and self.scene.active in self.highlighted_boards
                     and self.options and not self.image.isNull()):
@@ -543,25 +734,84 @@ class Canvas(QWidget):
                 p.setPen(QPen(QColor("#80cdff"), 2))
                 p.drawRect(self.page_rect().adjusted(-2, -2, 2, 2))
             press = self._board_press
+            if press and press.alignment:
+                press.alignment.paint(self, p, press)
             if press and press.box is not None:
                 p.setBrush(QColor(48, 156, 255, 48))
                 p.setPen(QPen(QColor("#80cdff"), 1.5))
                 p.drawRect(press.box)
+            self.map.paint(self, p)
 
     def _draw_artwork(self, p):
         if self.scene.multi:
-            self.scene.draw(self, p, self.cache)
-            if (self.image.isNull() or not self.options or self.scene.active not in self.scene.rects
-                    or not self.page_rect().intersects(QRectF(self.rect()))):
+            press = self._board_press
+            if press and press.alignment:
+                self._draw_group(p, press)
                 return
+            if (press and press.box is not None and len(self.scene.rects) >= 24
+                    and self.background.paint(self, p, self._layer_key(), self._overview)):
+                if not press.outlines:
+                    press.outlines = {k: r.adjusted(-2, -2, 2, 2) for k, r in self.scene.visible(self).items()}
+                added = [r for k, r in press.outlines.items() if k in press.hits and k not in self.selected_boards]
+                if added:
+                    p.setPen(QPen(QColor("#80cdff"), 2))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawRects(added)
+                return
+            if ((self._panning or self.settle.isActive()) and len(self.scene.rects) >= 24
+                    and self.background.paint(self, p, self._layer_key(), self._overview)):
+                return
+            visible = self.scene.visible(self)
+            self.cache.request(visible)
+            self.scene.draw(self, p, visible)
+            if self.image.isNull() or not self.options or self.scene.active not in visible:
+                return
+        self._detail(p)
+
+    def _layer_key(self):
+        return (self.scene.revision, self.scene.active, self.selected_boards, self.guides,
+                self.show_marks, self.inspector_open, self.proof_index)
+
+    def _overview(self, painter, area, keys=None, include=True):
+        visible = self.scene.visible(self, area)
+        if keys is not None:
+            visible = {k: r for k, r in visible.items() if (k in keys) == include}
+        self.scene.draw(self, painter, visible, moving=True)
+        if self.scene.active in visible and self.options and not self.image.isNull():
+            self._detail(painter)
+
+    def _draw_group(self, p, press):
+        keys = press.origins
+        key = self._layer_key()
+        if len(self.scene.rects) > len(keys):
+            def stationary(painter, area):
+                self._overview(painter, area, keys, False)
+            if not self.background.paint(self, p, key, stationary):
+                stationary(p, QRectF(self.rect()))
+        if len(keys) >= 12:
+            def moved(painter, area):
+                self._overview(painter, area, keys)
+            if self.group.paint(self, p, key, moved, press.alignment.offset):
+                return
+        center, s = self._center()+self.pan, self.scale
+        visible = {k: self.scene.rect(k, s, center) for k in keys}
+        self.scene.draw(self, p, visible, moving=True)
+        if self.scene.active in visible and self.options and not self.image.isNull():
+            self._detail(p)
+
+    def _detail(self, p):
         if self.image.isNull() or not self.options:
             p.setPen(QColor("#d6dde6"))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.message)
             return
         box = self.page_rect()
         p.fillRect(box, Qt.GlobalColor.white)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.drawImage(box, self.image)
+        moving = self.settle.isActive() or self._panning or bool(self._board_press and self._board_press.origins)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not moving)
+        image = self.image
+        if moving and self.cache and max(box.width(), box.height()) <= self.cache.edge:
+            image = self.cache.thumbnail(self.scene.active) or image
+        p.drawImage(box, image)
         if self.options.cuts:
             cut_canvas.draw(self, p, box)
         self._marks(p, box)
