@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Dragging on the canvas
+
+- A drag from empty canvas selects every artboard the box touches. **Shift** adds them to the selection. Hold **Space** or press the wheel to move the view.
+- Dragging the artwork of the open artboard moves it, as its name and the other artboards already did. Seams, LED openings and Manual pieces are edited as before. Print dimensions do not change.
+
 ### Batch size
 
 - **Batch size** sets one finished size for the selected artboards, or for all of them when fewer than two are selected. Leave the width or the height empty to keep the shape of each artwork.

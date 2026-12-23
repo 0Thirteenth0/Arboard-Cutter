@@ -74,8 +74,9 @@ class Canvas(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setAccessibleName("Artwork preview")
-        self.setAccessibleDescription("Click artwork to select it for export. Shift-click or Shift-drag to add "
-                                      "artboards. Ctrl-click to toggle one. Click empty canvas to clear.")
+        self.setAccessibleDescription("Click artwork to select it for export. Drag from empty canvas to select "
+                                      "with a box. Shift-click or Shift-drag to add artboards. Ctrl-click to "
+                                      "toggle one. Click empty canvas to clear.")
         self.selected_boards: frozenset[str] = frozenset()
         self.inspector_open = False
         self.scene = BoardScene()
@@ -125,7 +126,13 @@ class Canvas(QWidget):
     @property
     def highlighted_boards(self):
         press = self._board_press
-        return self.selected_boards | press.hits if press and press.box is not None else self.selected_boards
+        return self.kept_boards | press.hits if press and press.box is not None else self.selected_boards
+
+    @property
+    def kept_boards(self):
+        """The selection that stays, whatever a selection box touches."""
+        press = self._board_press
+        return frozenset() if press and press.box is not None and not press.add else self.selected_boards
 
     def set_colors(self, colors):
         self._stop_motion()
@@ -444,7 +451,8 @@ class Canvas(QWidget):
                 if not self.can_move:
                     return
                 self.motion.stop()
-                self._board_press = BoardPress(target[0] if target else None, "select" if shift else "toggle", pos)
+                self._board_press = BoardPress(target[0] if target else None, "select" if shift else "toggle", pos,
+                                               add=bool(shift))
                 self.setCursor(Qt.CursorShape.CrossCursor)
                 return
             if self.scene.multi and target:
@@ -454,9 +462,9 @@ class Canvas(QWidget):
                     self.motion.stop()
                     self._board_press = BoardPress(key, part, pos)
                     return
-            elif self.scene.multi and (not self.options or self.image.isNull() or not self.inspector_open):
-                self.motion.stop()
-                self._pan_origin = (pos, self.pan, event.button())
+            elif (self.scene.boards and not target and self.can_move
+                    and (not self.options or self.image.isNull() or self.scene.multi and not self.inspector_open)):
+                self._press_blank(pos)
                 return
         if not self.options or self.image.isNull():
             if (self.inspector_open or self.selected_boards) and event.button() == Qt.MouseButton.LeftButton:
@@ -476,10 +484,20 @@ class Canvas(QWidget):
             self._drag_layout = self.options
             self.gestureStarted.emit()
             self.setCursor(Qt.CursorShape.SplitHCursor)
+        elif event.button() == Qt.MouseButton.LeftButton and self.can_move and not target:
+            self._press_blank(pos)
+        elif event.button() == Qt.MouseButton.LeftButton and self.can_move and self.scene.multi:
+            self._board_press = BoardPress(target[0], "art", pos)
         elif event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
+            # A lone artboard has no place to move to, so its artwork moves the view.
             self._pan_origin = (pos, self.pan, event.button())
             self._panning = False
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def _press_blank(self, pos):
+        """A drag from here selects with a box. A click clears the selection."""
+        self.motion.stop()
+        self._board_press = BoardPress(None, "select", pos)
 
     def _drag_board(self, pos, modifiers):
         press = self._board_press
@@ -551,12 +569,13 @@ class Canvas(QWidget):
         elif self.scene.multi and self._board_hover(pos):
             return
         elif self.options and self.options.cuts:
-            self.setCursor(cut_canvas.cursor(cut_canvas.hit_test(self, pos)))
+            hit = cut_canvas.hit_test(self, pos)
+            self.setCursor(cut_canvas.cursor(hit) if hit else self._rest_cursor(pos))
         else:
             hit = self._hit(pos)
             if hit != self._hover:
                 self._hover = hit
-                self.setCursor(Qt.CursorShape.SplitHCursor if hit is not None else Qt.CursorShape.ArrowCursor)
+                self.setCursor(Qt.CursorShape.SplitHCursor if hit is not None else self._rest_cursor(pos))
                 self.update()
 
     def _set_hover(self, key):
@@ -575,8 +594,13 @@ class Canvas(QWidget):
             self._hover = None
             return True
         if self._hover is None:
-            self.unsetCursor()
+            self.setCursor(self._rest_cursor(pos))
         return False
+
+    def _rest_cursor(self, pos):
+        """Away from seams and pieces: a hand where a drag moves the artboard."""
+        movable = self.scene.multi and self.can_move and self.scene.hit(self, pos)
+        return Qt.CursorShape.OpenHandCursor if movable else Qt.CursorShape.ArrowCursor
 
     def mouseDoubleClickEvent(self, event):
         if self.map.frame(self).contains(event.position()):
@@ -611,6 +635,10 @@ class Canvas(QWidget):
             if (event.position() - press.start).manhattanLength() < 4:
                 self.boardsSelected.emit(self.selected_boards ^ {press.key})
             return
+        if press.part == "select" and press.box is None and not press.add:
+            self._end_drag()
+            self._clear_selection(event.position())
+            return
         if press.part == "select":
             keys = self.highlighted_boards
             if press.box is None and press.key is not None:
@@ -629,7 +657,14 @@ class Canvas(QWidget):
         if ((event.position() - press.start).manhattanLength() >= 4
                 or self.scene.hit(self, event.position()) != (press.key, press.part)):
             return
+        if press.key == self.scene.active and press.part == "art" and self.inspector_open and not self.image.isNull():
+            self._pick_artwork(event.position())
+            return
         self.boardPicked.emit(press.key)
+
+    def _clear_selection(self, pos):
+        self._blank_click = (self.scene.revision, self.selected_boards, self.inspector_open, self.proof_index)
+        self.selectionRequested.emit(False, pos)
 
     def mouseReleaseEvent(self, event):
         if self._board_press and event.button() == Qt.MouseButton.LeftButton:
@@ -653,8 +688,7 @@ class Canvas(QWidget):
             if handle_click or (click and inside):
                 self._pick_artwork(pos)
             elif click:
-                self._blank_click = (self.scene.revision, self.selected_boards, self.inspector_open, self.proof_index)
-                self.selectionRequested.emit(False, pos)
+                self._clear_selection(pos)
             if error:
                 self.cutError.emit(error)
 
@@ -753,7 +787,7 @@ class Canvas(QWidget):
                     and self.background.paint(self, p, self._layer_key(), self._overview)):
                 if not press.outlines:
                     press.outlines = {k: r.adjusted(-2, -2, 2, 2) for k, r in self.scene.visible(self).items()}
-                added = [r for k, r in press.outlines.items() if k in press.hits and k not in self.selected_boards]
+                added = [r for k, r in press.outlines.items() if k in press.hits and k not in self.kept_boards]
                 if added:
                     p.setPen(QPen(QColor("#80cdff"), 2))
                     p.setBrush(Qt.BrushStyle.NoBrush)
@@ -770,7 +804,7 @@ class Canvas(QWidget):
         self._detail(p)
 
     def _layer_key(self):
-        return (self.scene.revision, self.scene.active, self.selected_boards, self.guides,
+        return (self.scene.revision, self.scene.active, self.kept_boards, self.guides,
                 self.show_marks, self.inspector_open, self.proof_index)
 
     def _overview(self, painter, area, keys=None, include=True):

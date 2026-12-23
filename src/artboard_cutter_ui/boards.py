@@ -26,6 +26,7 @@ class BoardPress:
     origins: dict[str, QPointF] = field(default_factory=dict)
     box: QRectF | None = None
     hits: frozenset[str] = frozenset()
+    add: bool = False  # the box adds to the selection instead of replacing it
     alignment: Alignment | None = None
     outlines: dict[str, QRectF] = field(default_factory=dict)
 
@@ -244,7 +245,7 @@ class BoardScene:
         painter.setFont(font)
         metrics = painter.fontMetrics()
         scale = canvas.scale
-        highlighted = canvas.selected_boards if moving else canvas.highlighted_boards
+        highlighted = canvas.kept_boards if moving else canvas.highlighted_boards
         for key, box in visible.items():
             b, profile = self.boards[key], self.profiles[key]
             current = key == self.active
