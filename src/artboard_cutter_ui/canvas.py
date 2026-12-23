@@ -103,6 +103,7 @@ class Canvas(QWidget):
         self.message = "Drop artwork here or choose Add files"
         self.options = None
         self.selected = 0
+        self.piece_picked = False  # a piece of a Manual layout was clicked, not just its artboard
         self.proof_index = -1
         self.motion = QVariantAnimation(self)
         self.motion.setDuration(115)

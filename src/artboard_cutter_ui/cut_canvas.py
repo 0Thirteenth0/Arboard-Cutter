@@ -64,6 +64,8 @@ def begin(canvas, pos, hit):
     i, handle = hit
     if i >= 0:
         canvas.pieceSelected.emit(i)
+    # The first click opens the artboard. Clicks after that choose its pieces.
+    canvas.piece_picked = canvas.inspector_open and not canvas.options.cuts.screen
     canvas.cut_drag = Gesture(i, handle, _point(canvas, pos), canvas.options.cuts)
     canvas._drag_layout = canvas.options
     canvas.setCursor(cursor(hit))

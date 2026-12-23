@@ -82,7 +82,7 @@ Use the inspector scroll bar to reach settings on smaller screens.
 - Click a row to load its independent settings and preview. Tick its checkbox to include it in an export.
 - **Select all** and **None** control the whole batch. In **More**, add or exclude highlighted rows to adjust the selection.
 - Double-click an artwork name to change the output filename base. Names must be valid Windows filenames and unique across the planned outputs.
-- **Remove** removes selected rows. **Clear** empties the queue, including pending imports.
+- **Remove** or **Del** removes selected rows. On the canvas, **Del** removes the artboards with a blue outline. In Manual, click a piece of the open artboard first to remove just that piece. Your files stay on disk, and **Ctrl+Z** brings back what you removed. **Clear** empties the queue, including pending imports.
 - **Get Names** reads artboard names from a running Adobe Illustrator session. Names follow the original page numbers even after queue rows are removed or reordered. An already-open document stays open. If the app cannot identify a document safely, it keeps the current names or leaves the document open.
 
 Import, preview rendering, and export use background workers. Preview images are resolution-limited for display. They do not represent the export DPI.

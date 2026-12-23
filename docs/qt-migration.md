@@ -87,7 +87,8 @@ Save the job before sharing or switching layouts. Jobs containing an LED or Manu
 | Clear the canvas selection or cancel a drag | Esc |
 | Fit, zoom or pan | Ctrl+0, wheel, middle-drag on artwork |
 | Toggle guides, inspector, file queue | Ctrl+G, Ctrl+I, Ctrl+J |
-| Undo or redo a layout change | Ctrl+Z, Ctrl+Y |
+| Remove the selected artboards or piece | Del |
+| Undo or redo a layout change or removal | Ctrl+Z, Ctrl+Y |
 | Edit the output path | Alt+D |
 | Start preflight for selected artboards | Ctrl+Enter or Ctrl+E |
 | Open shortcuts | F1 |

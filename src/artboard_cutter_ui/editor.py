@@ -612,12 +612,18 @@ class Editor:
             state.undo.append(state.committed)
             state.undo = state.undo[-60:]
             state.redo.clear()
+            self.restored.clear()
             state.committed = current
             if key == self.active:
                 self._enable()
 
     def _history(self, direction):
-        if not self.profile or self.busy:
+        if self.busy:
+            return
+        if self._removal_next(direction):
+            self._step_removal(direction)
+            return
+        if not self.profile:
             return
         state = self.history[self.active]
         source, target = (state.undo, state.redo) if direction < 0 else (state.redo, state.undo)
