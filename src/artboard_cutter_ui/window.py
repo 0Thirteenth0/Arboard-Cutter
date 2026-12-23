@@ -25,6 +25,7 @@ from src.artboard_cutter_core.version import APP_VERSION, UPDATE_MANIFEST_URL
 from .backend import SAMPLE_PATH
 from .canvas import Canvas
 from .controls import Elided, FolderEdit, box, label, line, row
+from .cropping import CropActions
 from .drawer import Drawer
 from .editor import Editor
 from .floating import FloatingInspector
@@ -36,7 +37,7 @@ from .style import PALETTES, icon, stylesheet
 from .workers import Workers
 
 
-class Studio(Editor, ArtworkActions, SizeActions, PrintActions, JobActions, QMainWindow):
+class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, JobActions, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Artboard Cutter")
@@ -75,6 +76,7 @@ class Studio(Editor, ArtworkActions, SizeActions, PrintActions, JobActions, QMai
         self.tree = self.drawer.tree
         self.setup_library()
         self.setup_sizing()
+        self.setup_cropping()
         self.left = box("workspace", vertical=True, spacing=0)
         self.left.layout().addWidget(self.preview_area, 1)
         self.left.layout().addWidget(line())
@@ -101,7 +103,7 @@ class Studio(Editor, ArtworkActions, SizeActions, PrintActions, JobActions, QMai
             ("Ctrl+0", self.canvas.fit), ("Ctrl+J", self._toggle_queue),
             ("Ctrl+A", self.select_all_boards),
             ("Ctrl+1", self.canvas.focus_artboard), ("Ctrl+Shift+A", self.canvas.arrange),
-            ("Alt+D", self.edit_folder),
+            ("Alt+D", self.edit_folder), ("Shift+C", self.crop_artboard),
             ("Ctrl++", lambda: self.canvas.zoom_by(1.2)), ("Ctrl+-", lambda: self.canvas.zoom_by(1/1.2)),
             ("Ctrl+G", self.show_guides.click), ("Ctrl+Z", self.undo.click),
             ("Ctrl+Y", self.redo.click), ("F1", self.help), ("Ctrl+I", self.toggle_inspector.click),
@@ -155,6 +157,7 @@ class Studio(Editor, ArtworkActions, SizeActions, PrintActions, JobActions, QMai
         self.doc_icon.setVisible(width >= 870)
         self.show_guides.setText("" if compact else " Guides")
         self.size_button.setText("" if compact else " Batch size")
+        self.crop_button.setText("" if compact else " Crop")
         self.mode.setFixedWidth(144 if width < 970 else 185)
         self.exit_focus.move(max(0, width - 158), 10)
         self.summary.setVisible(width >= 1080 and bool(self.tree.checked) and not self._exporting)
@@ -256,6 +259,7 @@ class Studio(Editor, ArtworkActions, SizeActions, PrintActions, JobActions, QMai
             "Ctrl-click toggles one artboard. Ctrl+A selects all artboards after imports finish. "
             "The bottom format picker changes all selected artboards. Mixed formats keeps each choice. "
             "Batch size sets one finished size for the selected artboards, or for all of them. "
+            "Right-click artwork to crop it. The original file stays whole, and the crop can be changed or removed. "
             "Drag a selected title to move the selection. Esc cancels a drag. Double-click to focus. "
             "Drag the settings header to move it or double-click it to restore automatic placement. "
             "Choose a file-list row to preview it. Its checkbox controls the same export selection. "
@@ -272,7 +276,7 @@ class Studio(Editor, ArtworkActions, SizeActions, PrintActions, JobActions, QMai
             "Ctrl+O    Add files\nCtrl+L    Load job\nShift+S or Ctrl+S    Save job\n"
             "Ctrl+Shift+S    Save As in the output folder\nCtrl+Enter    Export selected\n"
             "Ctrl+J    Toggle file list\nCtrl+0    Fit all\nCtrl+1    Focus artwork\n"
-            "Ctrl+Shift+A    Auto-arrange\nCtrl+G    Toggle guides\n"
+            "Ctrl+Shift+A    Auto-arrange\nShift+C    Crop\nCtrl+G    Toggle guides\n"
             "Ctrl+I    Toggle inspector\nAlt+D    Edit output path\n"
             "Del    Remove the selected artboards, or the chosen piece in Manual. Files stay on disk\n"
             "Ctrl+Z / Ctrl+Y    Undo / redo layout changes and removals")
@@ -313,6 +317,7 @@ class Studio(Editor, ArtworkActions, SizeActions, PrintActions, JobActions, QMai
         self.size_button = self.button(" Batch size", "Set one size for the selected artboards, or for all of them",
                                        self.batch_size, "resize")
         self.size_button.hide()
+        self.crop_button = self.button(" Crop", "Crop this artwork   Shift+C", self.crop_artboard, "crop")
         self.show_guides = self.button(" Guides", "Show or hide guides   Ctrl+G", self._guides, "eye")
         self.show_guides.setCheckable(True)
         self.show_guides.setChecked(True)
@@ -320,7 +325,8 @@ class Studio(Editor, ArtworkActions, SizeActions, PrintActions, JobActions, QMai
         self.toggle_inspector = self.button("", "Show or hide inspector   Ctrl+I", self._toggle_inspector,
                                             "inspector")
         self.toggle_inspector.setCheckable(True)
-        for child in (self.doc_icon, self.name, self.navigation, self.selection_hint, self.size_button, self.show_guides,
+        for child in (self.doc_icon, self.name, self.navigation, self.selection_hint, self.crop_button, self.size_button,
+                      self.show_guides,
                       self.toggle_inspector):
             top.layout().addWidget(child, int(child is self.name))
         area.layout().addWidget(top)
@@ -542,6 +548,7 @@ class Studio(Editor, ArtworkActions, SizeActions, PrintActions, JobActions, QMai
         self.toggle_inspector.setEnabled(loaded)
         self.size_button.setVisible(self.canvas.scene.multi)
         self.size_button.setEnabled(idle and not self.pending)
+        self.crop_button.setEnabled(idle and loaded)
         self.canvas.can_move = idle
         self.fit_button.setText(" Fit all" if self.canvas.scene.multi else " Fit")
         if not idle:

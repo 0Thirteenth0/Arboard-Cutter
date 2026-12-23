@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .concurrency import PDF_OPERATION_LOCK
+from .crop import Crop, check_crop, crop_rect
 from .cuts import Cuts, build_layout, panel_labels
 from .errors import ExportCancelled, ExportError, error_message
 from .layout import format_panel_label
@@ -52,6 +53,7 @@ class ExportOptions:
     overlap_marks: bool = False
     overlap_mark_opacity: int = DEFAULT_MARK_OPACITY
     cuts: Cuts | None = None
+    crop: Crop | None = None
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
             values.preserve_vectors and getattr(src, "supports_lossless_raster_pdf", False)
         )
 
+        crop = check_crop(options.crop)
         bleed_eff = values.bleed_mm
         opacity = parse_mark_opacity(options.overlap_mark_opacity) if options.overlap_marks else 0
         if options.cuts and options.vector_fit_mode != "stretch":
@@ -174,6 +177,9 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                            f" at ({sheet.content_left-bleed_eff:g}, {sheet.content_top-bleed_eff:g})")
             else:
                 log_cb(f"Widths: {', '.join(map(format_panel_label, values.widths_mm))} mm")
+            if crop:
+                left, top, right, bottom = crop
+                log_cb(f"Cropped: {left:.2%} to {right:.2%} of the width, {top:.2%} to {bottom:.2%} of the height")
             if options.overlap_marks:
                 if not opacity:
                     log_cb("Overlap marks off at 0% opacity.")
@@ -186,8 +192,9 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                     log_cb("Overlap marks skipped. They require bleed, overlap and at least two panels.")
             if preserve_vectors and not native_image and options.vector_fit_mode == "width":
                 page = src.load_page(options.page_index)
-                scale = (target_w_pt / float(page.rect.width)) if page.rect.width else 1.0
-                calc_h_mm = pt_to_mm(scale * float(page.rect.height))
+                shown = crop_rect(page.rect, crop)
+                scale = (target_w_pt / float(shown.width)) if shown.width else 1.0
+                calc_h_mm = pt_to_mm(scale * float(shown.height))
                 log_cb(f"Target full size (vector/fit WIDTH): {pt_to_mm(target_w_pt):.1f} x {calc_h_mm:.1f} mm")
             elif not native_image:
                 log_cb(f"Target full size: {pt_to_mm(target_w_pt):.1f} x {pt_to_mm(target_h_pt):.1f} mm")
@@ -221,7 +228,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
 
         if native_image:
             output_paths = export_lossless_image_pdf(
-                file_path, cuts=options.cuts,
+                file_path, cuts=options.cuts, crop=crop,
                 page_index=options.page_index,
                 widths_mm=values.widths_mm,
                 height_mm=values.height_mm,
@@ -250,7 +257,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 values.overlap_mode,
                 base_name,
                 outdir,
-                fit_mode=options.vector_fit_mode, cuts=options.cuts,
+                fit_mode=options.vector_fit_mode, cuts=options.cuts, crop=crop,
                 page_index=options.page_index,
                 overlap_marks=options.overlap_marks,
                 overlap_mark_opacity=opacity,
@@ -282,7 +289,7 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
                 cleanup_stale=options.cleanup_stale,
                 cancel_check=options.cancel_check,
                 color_mode=values.color_mode,
-                source_path=file_path, cuts=options.cuts,
+                source_path=file_path, cuts=options.cuts, crop=crop,
                 overlap_marks=options.overlap_marks,
                 overlap_mark_opacity=opacity,
                 icc_mode=options.icc_mode,
@@ -312,3 +319,15 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
             except Exception:
                 # Preserve both the original failure and any already committed result.
                 app_logger.exception("Could not close source artwork %s", file_path)
+
+
+def write_cropped(path: Path, page_index: int, crop: Crop, name: str, folder: Path) -> Path:
+    """A one-page Lossless PDF of the kept part, as large as in the source file, for other programs."""
+    with PDF_OPERATION_LOCK, open_pdf_robust(path) as doc:
+        rect = crop_rect(doc.load_page(page_index).rect, crop)
+    options = ExportOptions(
+        bleed_mm=0, widths_mm=[pt_to_mm(rect.width)], height_mm=pt_to_mm(rect.height), overlap_mm=0, dpi=150,
+        output_root=Path(folder), preserve_vectors=True, page_index=page_index, output_name=name, crop=crop,
+    )
+    made, = process_file(path, options).output_paths
+    return made

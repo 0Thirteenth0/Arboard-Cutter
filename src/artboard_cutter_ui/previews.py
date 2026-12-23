@@ -158,7 +158,7 @@ class PreviewCache:
             if key is None:
                 return
         profile = w.profiles[key]
-        path, index, edge = Path(profile.file_path), profile.source_page_index, self.edge
+        path, index, edge, crop = Path(profile.file_path), profile.source_page_index, self.edge, profile.crop
         if refining:
             edge = 1024
         cancel = Event()
@@ -166,9 +166,10 @@ class PreviewCache:
 
         def read():
             if large_source(path):
-                image = w.workers.renderer.call("thumbnail", path, index, edge, cancelled=cancel.is_set)
+                image = w.workers.renderer.call("thumbnail", path, index, edge, crop, cancelled=cancel.is_set)
             else:
-                image = load_document(path, index, preview_only=True, max_pixels=edge, cancelled=cancel.is_set).image
+                image = load_document(path, index, preview_only=True, max_pixels=edge, cancelled=cancel.is_set,
+                                      crop=crop).image
             return preview_image(image)
 
         def finished(image, error):

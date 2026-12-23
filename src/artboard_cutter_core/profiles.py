@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .concurrency import PDF_OPERATION_LOCK
+from .crop import Crop, span
 from .cuts import Cuts
 from .illustrator_integration import get_illustrator_artboard_names
 from .layout import parse_widths_list
@@ -60,6 +61,8 @@ class ArtworkProfile:
     # Draft text typed into Panels. Only Set changes the requested widths.
     pending_panel_count: str | None = None
     cuts: Cuts | None = None
+    # The part of the page to print, see crop.py. The source file stays whole.
+    crop: Crop | None = None
     # Workspace only. Never add this offset to an artwork crop or a print sheet.
     canvas_position: tuple[float, float] | None = None
 
@@ -83,6 +86,14 @@ class ArtworkProfile:
         self.validation_state = "pending"
         if self.output_status == "Done":
             self.output_status = "Ready"
+
+    @property
+    def artwork_size_mm(self) -> tuple[float | None, float | None]:
+        """The part of the source that prints, as large as it is in the file."""
+        if self.original_width_mm is None or self.original_height_mm is None:
+            return None, None
+        across, down = span(self.crop)
+        return self.original_width_mm * across, self.original_height_mm * down
 
     @property
     def file_name(self) -> str:
@@ -117,8 +128,10 @@ class ArtworkProfile:
     def reset_size_to_original(self) -> bool:
         if self.original_width_mm is None or self.original_height_mm is None:
             return False
-        width = str(self.original_width_mm).removesuffix(".0")
-        height = str(self.original_height_mm).removesuffix(".0")
+        sides = self.artwork_size_mm
+        if self.crop:
+            sides = (round(side, 4) for side in sides)
+        width, height = (str(side).removesuffix(".0") for side in sides)
         if self.cuts or (self.panel_widths, self.height_mm) != (width, height):
             self.mark_edited()
         self.cuts = None

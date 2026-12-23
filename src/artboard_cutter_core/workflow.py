@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from .crop import Crop
 from .cuts import Cuts
 from .overlap_marks import DEFAULT_MARK_OPACITY
 
@@ -24,6 +25,7 @@ class ProfileExportValues:
     overlap_marks: bool = False
     overlap_mark_opacity: int = DEFAULT_MARK_OPACITY
     cuts: Cuts | None = None
+    crop: Crop | None = None
 
 
 @dataclass(frozen=True)
