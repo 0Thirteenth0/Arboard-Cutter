@@ -73,6 +73,17 @@ class Board:
                    tuple(accumulate(widths[:-1], initial=bleed))[1:], dims)
 
 
+def overlapping(rects):
+    """Whether any two artboards cover each other."""
+    active = []
+    for rect in sorted(rects.values(), key=QRectF.x):
+        active = [r for r in active if r.right() > rect.x()]
+        if any(r.intersects(rect) for r in active):
+            return True
+        active.append(rect)
+    return False
+
+
 class BoardScene:
     """Queue order, a common mm scale and a single camera for the whole job."""
 
@@ -106,6 +117,11 @@ class BoardScene:
         self.boards[self.active] = new
         if (old.width, old.height, old.valid) != (new.width, new.height, new.valid):
             self.arrange()
+
+    def update_boards(self, keys):
+        """Measure several artboards again after their size changed."""
+        self.boards.update({k: Board.from_profile(self.profiles[k]) for k in keys if k in self.boards})
+        self.arrange()
 
     def arrange(self):
         self.revision += 1

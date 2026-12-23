@@ -277,6 +277,7 @@ class ArtworkActions:
         self.history.clear()
         self.removed.clear()
         self.restored.clear()
+        self.batches.clear()
         self.invalid_totals.clear()
         self.tree.reset_queue()
         if profiles:

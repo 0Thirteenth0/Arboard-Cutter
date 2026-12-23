@@ -634,6 +634,7 @@ class Editor:
             for name, value in state.committed.items():
                 setattr(self.profile, name, value)
             self._sync(edited=True)
+            self._batch_step(direction, state.committed)
 
     def reset(self):
         if not self.busy and self.profile and self.profile.reset_size_to_original():

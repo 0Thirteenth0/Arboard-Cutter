@@ -64,6 +64,7 @@ PATHS = {
     "panel": "M3 4h18v16H3ZM9 4v16m6-16v16",
     "inspector": "M3 4h18v16H3ZM15 4v16",
     "check": "M4 12l5 5L20 6",
+    "resize": "M3 3h18v18H3ZM8 16l8-8m-5 0h5v5M8 11v5h5",
     "close": "M6 6l12 12M18 6 6 18",
 }
 

@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Batch size
+
+- **Batch size** sets one finished size for the selected artboards, or for all of them when fewer than two are selected. Leave the width or the height empty to keep the shape of each artwork.
+- It names the artboards whose size differs from most others, and shows how much each one would stretch before anything changes.
+- One **Ctrl+Z** takes back the whole batch. Artboards edited since then keep those edits.
+
 ### Delete key
 
 - **Del** removes the selected artboards, the highlighted rows of the file list, or the chosen piece of a Manual layout. Source files stay on disk.

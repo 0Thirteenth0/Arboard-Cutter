@@ -1,0 +1,213 @@
+"""One size for many artboards: what it does to each, the window, and one undo for all."""
+
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+
+from src.artboard_cutter_core.cuts import Cuts, Piece
+from src.artboard_cutter_core.profiles import ArtworkProfile
+from src.artboard_cutter_core.sizing import plan_resize, usual_size
+from src.artboard_cutter_ui.sizing import CLEAR, SizeDialog
+from tests.qt_case import DesktopCase
+
+CONTROL = Qt.KeyboardModifier.ControlModifier
+LED = Cuts(screen=Piece(5, 5, 5, 5))
+
+
+def artwork(width=733., height=267., **changes):
+    values = dict(original_width_mm=width, original_height_mm=height, panel_widths=str(width), height_mm=str(height))
+    return ArtworkProfile("Wall.pdf", **{**values, **changes})
+
+
+class PlanTests(unittest.TestCase):
+    def test_both_sides(self):
+        plan = plan_resize(artwork(), 1100, 400)
+        self.assertEqual((plan.panel_widths, plan.height_mm, plan.size), ("1100", "400", (1100, 400)))
+        self.assertTrue(plan.changed)
+        self.assertAlmostEqual(plan.stretch, (1100 / 733) / (400 / 267) - 1 if 1100 / 733 > 400 / 267 else (400 / 267) / (1100 / 733) - 1)
+        self.assertFalse(plan_resize(artwork(1100., 400.), 1100, 400).changed)
+
+    def test_one_side_keeps_the_shape_with_its_bleed(self):
+        plan = plan_resize(artwork(2000., 1000.), 1000, None)
+        self.assertEqual((plan.size, plan.stretch), ((1000, 500), 0))
+        self.assertEqual(plan_resize(artwork(2000., 1000.), None, 500).size, (1000, 500))
+        plan = plan_resize(artwork(1040., 540., bleed_mm="20"), 2040, None)
+        self.assertEqual(plan.size, (2040, 1040))
+        self.assertAlmostEqual(plan.stretch, 0)
+        self.assertTrue(plan_resize(artwork(None, None, panel_widths="5", height_mm="5"), 10, None).problem)
+
+    def test_panels_keep_their_share(self):
+        plan = plan_resize(artwork(panel_widths="1200 1200 600"), 1500, 400)
+        self.assertEqual(plan.panel_widths, "600 600 300")
+        thirds = plan_resize(artwork(panel_widths="7 7 7"), 1000, 400)
+        self.assertEqual(sum(map(float, thirds.panel_widths.split())), 1000)
+
+    def test_what_cannot_be_resized_says_why(self):
+        self.assertIn("fixed", plan_resize(artwork(cuts=LED), 1100, 400).problem)
+        self.assertFalse(plan_resize(artwork(cuts=LED), 733, 267).problem)
+        self.assertTrue(plan_resize(artwork(bleed_mm="?"), 1100, 400).problem)
+        self.assertTrue(plan_resize(artwork(panel_widths="500 500", overlap_mm="40"), 60, 400).problem)
+        self.assertEqual(plan_resize(artwork(panel_widths="?"), 1100, 400).panel_widths, "1100")
+
+    def test_usual_size(self):
+        board = (1100., 400.)
+        self.assertEqual(usual_size([board, (733., 267.), (1099.92, 400.03), board]), board)
+        self.assertEqual(usual_size([(1099.92, 400.03)] * 3), board)
+        self.assertIsNone(usual_size([board, board, (1., 2.), (3., 4.)]))
+        self.assertIsNone(usual_size([board, None]))
+        self.assertIsNone(usual_size([]))
+
+
+class BatchSizeTests(DesktopCase):
+    def setUp(self):
+        super().setUp()
+        self.w.resize(1300, 865)
+
+    def open(self, sizes, **changes):
+        self.keys = self.queue(*(self.row(self.png(f"Wall{n}"), selected=False, panel_widths=w, height_mm=h, **changes)
+                                 for n, (w, h) in enumerate(sizes)))
+        return self.keys
+
+    def sizes(self):
+        return [(p.panel_widths, p.height_mm) for p in self.w.profiles.values()]
+
+    def run_batch(self, act):
+        """Press the button, let act() use the window, and return what it returned."""
+        seen = []
+
+        def use(dialog):
+            seen.append(act(dialog))
+            return dialog.result()
+        with patch.object(SizeDialog, "exec", use):
+            self.w.size_button.click()
+        self.wait()
+        return seen[0] if seen else None
+
+    def test_odd_one_is_named_and_follows_the_rest(self):
+        *_, odd = self.open([("1100", "400")] * 4 + [("733", "267")])
+        w = self.w
+        self.assertTrue(w.size_button.isVisible())
+
+        def act(d):
+            self.assertEqual((d.width_edit.text(), d.height_edit.text()), ("1100", "400"))
+            self.assertIn("Wall4", d.odd.text())
+            self.assertFalse(d.odd.isHidden())
+            self.assertEqual(list(d.chosen()), [odd])
+            self.assertIn("1 artboard", d.apply.text())
+            self.assertEqual(d.items[self.keys[0]].text(2).split("   ")[0], "Already this size")
+            d.apply.click()
+        self.run_batch(act)
+        self.assertEqual(self.sizes(), [("1100", "400")] * 5)
+        self.assertEqual(w.canvas.scene.boards[odd].width, 1100)
+        self.assertIn("1100", w.tree.items[odd].text(2))
+        self.assertTrue(w.has_unsaved_changes())
+        # The open artboard was right already. Undo still takes back what just happened.
+        self.assertNotEqual(w.active, odd)
+        QTest.keyClick(w.canvas, Qt.Key.Key_Z, CONTROL)
+        self.assertEqual(self.sizes()[-1], ("733", "267"))
+        self.assertEqual(w.canvas.scene.boards[odd].width, 733)
+        QTest.keyClick(w.canvas, Qt.Key.Key_Y, CONTROL)
+        self.assertEqual(self.sizes()[-1], ("1100", "400"))
+
+    def test_only_selected_and_ticked(self):
+        a, b, c, d = self.open([("10 10", "20")] * 4)
+        self.w.pick_boards({a, b, c})
+
+        def act(dialog):
+            self.assertEqual(list(dialog.items), [a, b, c])
+            dialog.items[b].setCheckState(0, CLEAR)
+            dialog.width_edit.setText("50")
+            dialog.height_edit.setText("30")
+            dialog.apply.click()
+        self.run_batch(act)
+        self.assertEqual(self.sizes(), [("25 25", "30"), ("10 10", "20"), ("25 25", "30"), ("10 10", "20")])
+        self.assertEqual((self.w.total.text(), self.w.height_edit.text()), ("50", "30"))
+
+    def test_undo_leaves_later_changes_alone(self):
+        a, b, c = self.open([("20", "20")] * 3)
+
+        def act(d):
+            d.width_edit.setText("60")
+            d.height_edit.setText("30")
+            d.apply.click()
+        self.run_batch(act)
+        w = self.w
+        w.pick_boards({b})
+        w.height_edit.setText("44")
+        w.height_edit.editingFinished.emit()
+        w.pick_boards({a})
+        w.undo.click()
+        self.assertEqual(self.sizes(), [("20", "20"), ("60", "44"), ("20", "20")])
+        self.assertIn("1 artboard changed since", w.status.toolTip())
+        w.pick_boards({b})
+        w.undo.click()
+        self.assertEqual(self.sizes()[1], ("60", "30"))
+        w.undo.click()
+        self.assertEqual(self.sizes(), [("20", "20")] * 3)
+        w.redo.click()
+        self.assertEqual(self.sizes(), [("60", "30")] * 3)
+
+    def test_deleted_artboard_comes_back_and_the_batch_still_undoes(self):
+        a, b, _ = self.open([("20", "20")] * 3)
+        self.run_batch(lambda d: (d.width_edit.setText("60"), d.apply.click()))
+        w = self.w
+        w.remove_artboards({b})
+        self.wait()
+        w.undo.click()
+        self.wait()
+        self.assertEqual(self.sizes(), [("60", "20")] * 3)
+        w.undo.click()
+        self.assertEqual(self.sizes(), [("20", "20")] * 3)
+
+    def test_cancel_empty_and_wrong_sizes_change_nothing(self):
+        self.open([("20", "20"), ("30", "25")])
+        before = self.sizes()
+
+        def act(d):
+            self.assertEqual((d.width_edit.text(), d.odd.isHidden()), ("", True))
+            for width, height in (("", ""), ("abc", "5"), ("-4", "5"), ("0", ""), ("inf", "5"), ("nan", "")):
+                d.width_edit.setText(width)
+                d.height_edit.setText(height)
+                self.assertFalse(d.apply.isEnabled(), (width, height))
+            d.width_edit.setText("98")
+            d.height_edit.setText("")
+            self.assertTrue(d.apply.isEnabled())
+            self.assertIn("98 × 47 mm", d.items[self.keys[0]].text(2))
+            d.cancel.click()
+        self.run_batch(act)
+        self.assertEqual(self.sizes(), before)
+        self.assertFalse(self.w.undo.isEnabled())
+
+    def test_led_layout_keeps_its_size(self):
+        a, b = self.open([("20", "20")] * 2)
+        self.w.profiles[b].cuts = LED
+
+        def act(d):
+            d.width_edit.setText("60")
+            self.assertTrue(d.items[b].isDisabled())
+            self.assertEqual(list(d.chosen()), [a])
+            d.apply.click()
+        self.run_batch(act)
+        self.assertEqual(self.sizes(), [("60", "20"), ("20", "20")])
+
+    def test_moved_artboards_do_not_end_up_on_each_other(self):
+        self.open([("20", "20")] * 3)
+        w = self.w
+        w.canvas.scene.recenter()
+        self.run_batch(lambda d: (d.width_edit.setText("300"), d.height_edit.setText("300"), d.apply.click()))
+        rects = list(w.canvas.scene.rects.values())
+        self.assertFalse(any(a.intersects(b) for i, a in enumerate(rects) for b in rects[:i]))
+        self.assertIn("overlap", w.status.toolTip())
+
+    def test_button_needs_several_finished_imports(self):
+        self.open([("20", "20")])
+        self.assertFalse(self.w.size_button.isVisible())
+        self.open([("20", "20")] * 2)
+        self.w.pending.add("coming")
+        self.w._enable()
+        self.assertFalse(self.w.size_button.isEnabled())
+        self.w.pending.clear()
+        self.w._enable()
+        self.assertTrue(self.w.size_button.isEnabled())
