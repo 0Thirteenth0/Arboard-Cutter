@@ -352,7 +352,10 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         band, bleed = label("", "band"), label("", "bleed")
         for sample in (band, bleed):
             sample.setFixedSize(25, 12)
-        self.legend = row(band, label("Overlap", "sub"), bleed, label("Bleed", "sub"), spacing=9)
+        self.legend_on = row(band, label("Overlap", "sub"), bleed, label("Bleed", "sub"), spacing=9)
+        self.legend_off = label("Bleed and overlap off", "warning")
+        self.legend_off.hide()
+        self.legend = row(self.legend_on, self.legend_off, spacing=0)
         lower.layout().addWidget(self.legend)
         lower.layout().addSpacing(6)
         lower.layout().addWidget(line(True))
@@ -523,13 +526,17 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         if temporary:
             self._message_token.start(7000)
 
+    def show_legend(self, bleed_on):
+        self.legend_on.setVisible(bleed_on)
+        self.legend_off.setVisible(not bleed_on)
+
     def _restore_status(self):
         if not self.busy:
             if self.profile and self._valid and not self.tree.checked:
                 self._status("Select artboards to export. Ctrl+A selects all.")
             elif self.profile:
                 self._status(self._feedback or "Ready to export",
-                             warning=not self._valid or self._feedback.startswith(("Artwork", "Marks", "Apply", "No joins")))
+                             warning=not self._valid or self._feedback.startswith(("Artwork", "Marks", "Apply", "No joins", "Bleed")))
             else:
                 self._status("Add artwork to start a job.")
 

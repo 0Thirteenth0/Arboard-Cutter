@@ -65,6 +65,18 @@ class ArtworkProfile:
     crop: Crop | None = None
     # Workspace only. Never add this offset to an artwork crop or a print sheet.
     canvas_position: tuple[float, float] | None = None
+    # Off prints without bleed and overlap. The typed values stay for when it is on again.
+    bleed_on: bool = True
+
+    @property
+    def active_bleed_mm(self) -> float:
+        return float(self.bleed_mm) if self.bleed_on else 0.0
+
+    @property
+    def active_overlap_mm(self) -> float:
+        if not self.bleed_on:
+            return 0.0
+        return float(self.overlap_mm) if self.overlap_mm.strip() else 2 * self.active_bleed_mm
 
     def refresh_source(self, page: SourcePage) -> bool:
         """Refresh the reference size without changing requested panel sizes."""
@@ -207,6 +219,7 @@ def make_unique_output_names(names: list[str]) -> list[str]:
 def create_artwork_profiles(
     file_path: Path,
     *,
+    bleed_on: bool = True,
     bleed_mm: str = "0",
     overlap_mm: str = "0",
     overlap_mode: str = "Shared",
@@ -227,6 +240,7 @@ def create_artwork_profiles(
         return _create_artwork_profiles_locked(
             file_path,
             revision=revision,
+            bleed_on=bleed_on,
             bleed_mm=bleed_mm,
             overlap_mm=overlap_mm,
             overlap_mode=overlap_mode,
@@ -248,6 +262,7 @@ def _create_artwork_profiles_locked(
     file_path: Path,
     *,
     revision: str,
+    bleed_on: bool = True,
     bleed_mm: str = "0",
     overlap_mm: str = "0",
     overlap_mode: str = "Shared",
@@ -289,6 +304,7 @@ def _create_artwork_profiles_locked(
                 source_page_count=page_count,
                 original_width_mm=pt_to_mm(rect.width),
                 original_height_mm=pt_to_mm(rect.height),
+                bleed_on=bleed_on,
                 bleed_mm=bleed_mm,
                 overlap_mm=overlap_mm,
                 overlap_mode=overlap_mode,

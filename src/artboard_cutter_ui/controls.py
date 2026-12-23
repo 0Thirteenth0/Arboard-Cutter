@@ -233,9 +233,9 @@ class Opacity(QSlider):
 
 
 class Switch(QCheckBox):
-    def __init__(self):
+    def __init__(self, name="Overlap marks"):
         super().__init__()
-        self.setAccessibleName("Overlap marks")
+        self.setAccessibleName(name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(40, 24)
         self.offset = 0.

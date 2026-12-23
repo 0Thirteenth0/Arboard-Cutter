@@ -38,11 +38,11 @@ RETRY_STATES = frozenset({"Error", "Source missing", "Cancelled", "Processing", 
 def validate_profile(profile: ArtworkProfile, *, preview=False) -> ProfileExportValues:
     if profile.pending_panel_count is not None and not preview:
         raise ValueError('Apply the panel count before exporting, or restore the current count.')
-    bleed_mm = float(profile.bleed_mm)
+    bleed_mm = profile.active_bleed_mm
     widths_mm = parse_widths_list(profile.panel_widths)
     height_mm = float(profile.height_mm)
-    overlap_txt = profile.overlap_mm.strip()
-    overlap_mm = (2 * bleed_mm) if overlap_txt == "" else float(overlap_txt)
+    overlap_mm = profile.active_overlap_mm
+    marks = profile.overlap_marks and profile.bleed_on
     preserve_vectors = is_pdf_preserve_mode(profile.export_mode)
     dpi_txt = profile.dpi.strip()
     try:
@@ -81,8 +81,8 @@ def validate_profile(profile: ArtworkProfile, *, preview=False) -> ProfileExport
         height_mm=values.height_mm,
         overlap_mm=values.overlap_mm,
         overlap_mode=values.overlap_mode,
-        overlap_marks=profile.overlap_marks,
-        overlap_mark_opacity=parse_mark_opacity(profile.overlap_mark_opacity) if profile.overlap_marks else 0,
+        overlap_marks=marks,
+        overlap_mark_opacity=parse_mark_opacity(profile.overlap_mark_opacity) if marks else 0,
         dpi=values.dpi,
         export_format=values.export_format,
         preserve_vectors=values.preserve_vectors,

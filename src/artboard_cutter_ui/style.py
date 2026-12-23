@@ -121,6 +121,7 @@ def stylesheet(c):
     QFrame#canvasBar {{ background: {desk}; }}
     QFrame#canvasBar QLabel, QFrame#canvasBar QPushButton {{ color: #f6f8fd; }}
     QFrame#canvasBar QLabel#sub {{ color: #ced7e3; }}
+    QFrame#canvasBar QLabel#warning {{ color: #ffc07f; }}
     QFrame#canvasBar QLabel#name {{ font-size: 15px; }}
     QFrame#canvasBar QFrame#zoom QLabel#name {{ font-size: 14px; }}
     QFrame#canvasBar QPushButton#icon {{ padding: 0; }}

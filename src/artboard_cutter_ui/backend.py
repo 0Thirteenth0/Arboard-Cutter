@@ -10,6 +10,7 @@ from pathlib import Path
 import pymupdf as fitz
 from PIL import Image
 
+from src.artboard_cutter_core.artwork_colors import ArtworkColors, read_colors
 from src.artboard_cutter_core.batch import export_options, freeze_job
 from src.artboard_cutter_core.concurrency import PDF_OPERATION_LOCK
 from src.artboard_cutter_core.crop import crop_pdf_page, crop_rect, span
@@ -60,6 +61,7 @@ class Document:
     profile: ArtworkProfile
     image: Image.Image
     lossless_error: str = ""
+    colors: ArtworkColors | None = None
 
 
 def _native_image(path: Path, page: int):
@@ -75,7 +77,7 @@ def _native_image(path: Path, page: int):
 
 
 def load_document(path: Path, page: int = 0, *, preview_only=False, cancelled=None,
-                  sample_layout=False, max_pixels=1600, crop=None) -> Document:
+                  sample_layout=False, max_pixels=1600, crop=None, with_colors=False) -> Document:
     """Load only the requested zero-based page, using the production print appearance.
 
     A crop limits the image. The profile always describes the whole page.
@@ -103,6 +105,7 @@ def load_document(path: Path, page: int = 0, *, preview_only=False, cancelled=No
             clip = {"clip": area} if crop and not doc.is_pdf else {}
             pixmap = print_pixmap(source, matrix=fitz.Matrix(scale, scale), alpha=False, **clip)
             image = pixmap_to_pil(pixmap)
+            colors = read_colors(path, source, page, cancelled) if with_colors else None
     lossless_error = ""
     try:
         if not preview_only:
@@ -125,7 +128,7 @@ def load_document(path: Path, page: int = 0, *, preview_only=False, cancelled=No
         profile.overlap_mm = "40"
         profile.overlap_marks = True
     profile.apply_export_mode_rules()
-    return Document(profile, image, lossless_error)
+    return Document(profile, image, lossless_error, colors)
 
 
 def validate(profile: ArtworkProfile) -> ExportOptions:

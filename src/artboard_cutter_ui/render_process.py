@@ -43,7 +43,7 @@ def _dispatch(action, args, cancelled, publish):
 
     if action == "preview":
         path, page, crop = (*args, None)[:3]
-        return load_document(path, page, preview_only=True, cancelled=cancelled, crop=crop)
+        return load_document(path, page, preview_only=True, cancelled=cancelled, crop=crop, with_colors=True)
     if action == "thumbnail":
         path, page, edge, crop = (*args, None)[:4]
         return load_document(path, page, preview_only=True, cancelled=cancelled, max_pixels=edge, crop=crop).image

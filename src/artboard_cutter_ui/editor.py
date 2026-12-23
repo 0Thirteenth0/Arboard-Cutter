@@ -110,7 +110,7 @@ def mark_feedback(options, canvas):
 
 
 class Editor:
-    def _section(self, form, title):
+    def _section(self, form, title, switch=None):
         body = box(vertical=True, spacing=6)
         display = title.replace("&", "&&")
 
@@ -122,7 +122,14 @@ class Editor:
         heading = self.button("▾   " + display, "Collapse " + title, toggle, kind="section")
         heading.setAccessibleName(title)
         heading.setFixedHeight(26)
-        form.addWidget(heading)
+        if switch:
+            line_up = row(heading, switch)
+            line_up.layout().setStretch(0, 1)
+            form.addWidget(line_up)
+            # Switching it on has to show what was switched on.
+            switch.toggled.connect(lambda checked: checked and not self._syncing and body.isHidden() and toggle())
+        else:
+            form.addWidget(heading)
         form.addWidget(body)
         return body.layout()
 
@@ -150,6 +157,11 @@ class Editor:
         panel.layout().addWidget(tabs)
         self.separator = line()
         panel.layout().addWidget(self.separator)
+        self.artwork_color = label("", "text")
+        self.artwork_color.setAccessibleName("Color mode of the artwork")
+        color_row = row(label("Artwork color"), None, self.artwork_color)
+        color_row.layout().setContentsMargins(8, 7, 17, 6)
+        panel.layout().addWidget(color_row)
         panel.layout().addWidget(self.pages, 1)
         self.pages.currentChanged.connect(lambda i: self.page_tabs.button(i).setChecked(True))
         form = self._inspector_page()
@@ -189,7 +201,16 @@ class Editor:
         vertical.addWidget(width_group)
         form.addWidget(self.piece_editor)
         form.addWidget(line())
-        bleed = self._section(form, "Bleed & overlap")
+        self.bleed_switch = Switch("Bleed and overlap")
+        self.bleed_switch.setToolTip("Turn bleed and overlap on or off. The values are kept.")
+        self.bleed_switch.toggled.connect(lambda checked: self._change("bleed_on", checked))
+        section = self._section(form, "Bleed & overlap", self.bleed_switch)
+        self.bleed_off = label("", "sub")
+        self.bleed_off.setWordWrap(True)
+        section.addWidget(self.bleed_off)
+        self.bleed_controls = box(vertical=True, spacing=6)
+        section.addWidget(self.bleed_controls)
+        bleed = self.bleed_controls.layout()
         self.bleed = self._field("bleed_mm")
         self.overlap = self._field("overlap_mm")
         self.overlap.setPlaceholderText("Auto")
@@ -276,6 +297,15 @@ class Editor:
         self.canvas.proofChanged.connect(self._select_piece)
         self.pages.currentChanged.connect(self._refresh_pieces)
         return panel
+
+    def show_colors(self, colors):
+        self.artwork_color.setText(colors.label if colors else "Unknown")
+        self.artwork_color.setToolTip(colors.details if colors else "The color mode of this file could not be read.")
+        style = "warning" if colors and colors.mixed else "text"
+        if self.artwork_color.objectName() != style:
+            self.artwork_color.setObjectName(style)
+            self.artwork_color.style().unpolish(self.artwork_color)
+            self.artwork_color.style().polish(self.artwork_color)
 
     def _select_piece(self, index):
         if self.pages.currentIndex() == 2:
@@ -511,6 +541,7 @@ class Editor:
                 control.setText(shown)
                 self._original_numbers[name] = shown, value
             self.methods.buttons()[int(p.overlap_mode.strip().lower().startswith("left"))].setChecked(True)
+            self.bleed_switch.setChecked(p.bleed_on)
             self.mark_toggle.setChecked(p.overlap_marks)
             self.percent.setText(p.overlap_mark_opacity)
             self.dpi.setText(p.dpi)
@@ -540,6 +571,13 @@ class Editor:
             self.tree.refresh(self.active)
             self.schedule_recovery()
         self.opacity_row.setVisible(p.overlap_marks)
+        self.bleed_controls.setVisible(p.bleed_on)
+        self.bleed_off.setVisible(not p.bleed_on)
+        if not p.bleed_on:
+            kept = f"{self.bleed.text() or 0} mm bleed and {self.overlap.text() or 'automatic'}"
+            kept += " mm overlap" if self.overlap.text() else " overlap"
+            self.bleed_off.setText(f"Panels print at their finished size. Turn it on to use {kept} again.")
+        self.show_legend(p.bleed_on)
         self.mark_rule.setVisible(bool(p.cuts))
         self._valid = False
         self._syncing = True
@@ -572,6 +610,8 @@ class Editor:
             elif options.overlap_marks and not warning:
                 length = format_panel_label(mark_length_mm(options.bleed_mm))
                 self._feedback = f"Overlap marks   ·   {length} mm at {options.overlap_mark_opacity}%"
+            elif not p.bleed_on and not warning:
+                self._feedback = "Bleed and overlap are off for this artwork."
         except (ValueError, OverflowError) as exc:
             self._feedback = str(exc)
             if "could not convert" in self._feedback:

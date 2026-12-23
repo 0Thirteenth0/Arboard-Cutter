@@ -89,9 +89,9 @@ def save_job(
     protect_sources([plan], sources)
     # A v1 reader would discard the marks or silently print the previous
     # widths while a panel count is still awaiting Set. Older programs would
-    # also print the parts of the artwork that were cropped away.
+    # also print artwork that was cropped away, or a bleed that is switched off.
     version = LEGACY_JOB_FILE_VERSION
-    if any(p.crop for p in profiles):
+    if any(p.crop or not p.bleed_on for p in profiles):
         version = JOB_FILE_VERSION
     elif any(p.cuts for p in profiles):
         version = CUTS_JOB_VERSION
@@ -249,7 +249,7 @@ def _load_profiles(payload: dict) -> list[ArtworkProfile]:
                 or profile.source_page_index >= profile.source_page_count
             ):
                 raise ValueError("source page values are invalid")
-            for field_name in ("selected", "preserve_vectors", "source_changed", "overlap_marks"):
+            for field_name in ("selected", "preserve_vectors", "source_changed", "overlap_marks", "bleed_on"):
                 if not isinstance(getattr(profile, field_name), bool):
                     raise TypeError(f"{field_name} must be true or false")
             for field_name in ("original_width_mm", "original_height_mm"):

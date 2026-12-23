@@ -217,6 +217,10 @@ class PrintActions:
             formats = Counter("Lossless PDF" if job.values.preserve_vectors else labels[job.values.export_format]
                               for job in self._batch)
             details += "\nArtboards by format: " + ", ".join(f"{n} × {fmt}" for fmt, n in formats.items())
+            flat = [job.output_name for job in self._batch if not self.profiles[job.iid].bleed_on]
+            if flat:
+                details = (f"Bleed and overlap are OFF for {len(flat)} of {len(self._batch)} artboard(s):\n"
+                           f"{listing(flat)}\n\n{details}")
             self._review("Export preflight", details + "\n\nContinue with export?")
             changes = []
             for plan in plans.values():

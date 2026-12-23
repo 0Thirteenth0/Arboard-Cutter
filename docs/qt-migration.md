@@ -73,7 +73,7 @@ In LED and Manual modes, any length of contact makes the entire side use **Overl
 
 With Harbor's 10 mm bleed, each mark runs 5 mm inward from the outside edge. In Shared mode the two side pieces get marks at the top and bottom. The upper middle piece gets two marks at the top, and the lower middle piece gets two at the bottom. Converting this layout to Manual keeps the same placement. For TIFF and JPG, the preview and exporter skip any mark that cannot fit safely on the pixel grid. If the status bar reports skipped marks, increase bleed or DPI, or use PDF. In Left mode only the receiving piece gets marks, on the left of a vertical join or above a horizontal join.
 
-Save the job before sharing or switching layouts. Jobs containing an LED or Manual layout use version 3 and require this desktop build. Vertical-only jobs retain version 1 or 2 compatibility. Export presets contain print settings, while saved jobs retain the opening, crop positions and reference points.
+Save the job before sharing or switching layouts. Jobs containing an LED or Manual layout use version 3 and require this desktop build. Vertical-only jobs retain version 1 or 2 compatibility. Any job with bleed and overlap switched off uses version 4. Export presets contain print settings, while saved jobs retain the opening, crop positions and reference points.
 
 ## Controls
 

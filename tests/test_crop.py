@@ -182,6 +182,13 @@ class CropTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Vertical"):
             cropped_size(p, None)
 
+    def test_a_bleed_that_is_switched_off_does_not_count(self):
+        path = self.root / "art.pdf"
+        quarters(path)
+        p, = create_artwork_profiles(path)
+        p.panel_widths, p.height_mm, p.bleed_mm, p.bleed_on = "1000", "500", "20", False
+        self.assertEqual(cropped_size(p, CROP), ("600", "350"))
+
     def test_a_reset_gives_the_cropped_part_at_its_own_size(self):
         path = self.root / "art.pdf"
         quarters(path)
