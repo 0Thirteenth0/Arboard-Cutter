@@ -21,7 +21,9 @@ class DeleteKeyTests(DesktopCase):
         self.c = self.w.canvas
 
     def open(self, count=3, **changes):
-        self.keys = self.queue(*(self.row(self.png(f"Wall{n}"), selected=False, **changes) for n in range(count)))
+        # Adding a file stores its full path. Windows can hand out the temporary folder in short form (RUNNER~1).
+        files = [self.png(f"Wall{n}").resolve() for n in range(count)]
+        self.keys = self.queue(*(self.row(file, selected=False, **changes) for file in files))
         self.wait(lambda: len(self.c.cache.thumbs) == count)
         return self.keys
 
