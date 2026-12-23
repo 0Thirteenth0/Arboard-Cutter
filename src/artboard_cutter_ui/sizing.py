@@ -1,0 +1,224 @@
+"""Set one finished size for many artboards at once."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QSignalBlocker, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtWidgets import QDialog, QHeaderView, QTreeWidget, QTreeWidgetItem, QVBoxLayout
+
+from src.artboard_cutter_core.layout import format_panel_label
+from src.artboard_cutter_core.sizing import finished_size, plan_resize, same_size, usual_size
+
+from .boards import overlapping
+from .controls import Field, above, label, row
+from .editor import History, measurements
+
+CHECKED, CLEAR = Qt.CheckState.Checked, Qt.CheckState.Unchecked
+KEY = Qt.ItemDataRole.UserRole
+
+
+def size_text(size):
+    return " × ".join(format_panel_label(side) for side in size) + " mm" if size else "Check size"
+
+
+def count_text(count, noun="artboard"):
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+class SizeDialog(QDialog):
+    """chosen() gives {key: Resize} for the ticked artboards that get another size."""
+
+    def __init__(self, studio, keys):
+        super().__init__(studio)
+        self.studio = studio
+        self.setWindowTitle("Batch size")
+        self.sizes = {k: finished_size(studio.profiles[k]) for k in keys}
+        self.usual = usual_size(self.sizes.values())
+        self.plans = {}
+        self.setMinimumSize(620, 330)
+        self.resize(740, min(610, 270 + 32 * len(keys)))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(10)
+        layout.addWidget(label("One size for every ticked artboard", "heading"))
+        self.fields = self.width_edit, self.height_edit = Field(), Field()
+        for field in self.fields:
+            field.setFixedWidth(126)
+            field.setPlaceholderText("Auto")
+        layout.addWidget(row(above("Width", self.width_edit), above("Height", self.height_edit), None, spacing=12))
+        layout.addWidget(label("Finished size, without bleed. Empty one side to keep the shape of each artwork.", "sub"))
+        self.odd = label("", "warning")
+        self.odd.setWordWrap(True)
+        layout.addWidget(self.odd)
+        self.tree = QTreeWidget()
+        self.tree.setAccessibleName("Artboards to resize")
+        self.tree.setHeaderLabels(["Artboard", "Size now", "After"])
+        self.tree.setRootIsDecorated(False)
+        self.tree.setIndentation(0)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setIconSize(QSize(62, 28))
+        self.tree.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        header = self.tree.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.tree.setColumnWidth(1, 192)
+        self.tree.setColumnWidth(2, 262)
+        layout.addWidget(self.tree, 1)
+        self.items = {}
+        for key in keys:
+            item = self.items[key] = QTreeWidgetItem(self.tree, [studio.profiles[key].file_name, size_text(self.sizes[key])])
+            item.setData(0, KEY, key)
+            item.setToolTip(0, studio.profiles[key].file_path)
+            item.setCheckState(0, CHECKED)
+            thumb = studio.canvas.cache.thumbnail(key)
+            if thumb is not None:
+                item.setIcon(0, QIcon(QPixmap.fromImage(thumb)))
+        odd = [k for k, size in self.sizes.items() if self.usual and not same_size(size, self.usual)]
+        for key in odd:
+            self.items[key].setForeground(1, QColor(studio.colors["warning"]))
+        self.odd.setVisible(bool(odd))
+        if odd:
+            names = ", ".join(self.items[k].text(0) for k in odd[:3]) + (f" and {len(odd) - 3} more" if len(odd) > 3 else "")
+            self.odd.setText(f"Most are {size_text(self.usual)}. {names} {'is' if len(odd) == 1 else 'are'} not.")
+        self.cancel = studio.button("Cancel", "Keep the current sizes", self.reject, kind="outline")
+        self.apply = studio.button(" Set size", "Set this size", self.accept, kind="action")
+        for button in (self.cancel, self.apply):
+            button.setFixedHeight(36)
+        self.apply.setDefault(True)
+        self.cancel.setAutoDefault(False)
+        layout.addWidget(row(None, self.cancel, self.apply))
+        if self.usual:
+            for field, side in zip(self.fields, self.usual, strict=True):
+                field.setText(format_panel_label(side))
+        for field in self.fields:
+            field.textChanged.connect(self._plan)
+        self.tree.itemChanged.connect(self._count)
+        self._plan()
+        self.width_edit.setFocus()
+        self.width_edit.selectAll()
+
+    def _wanted(self):
+        """The typed sides, or None while they can't be used."""
+        try:
+            sides = [float(f.text()) if f.text().strip() else None for f in self.fields]
+        except ValueError:
+            return None
+        if sides == [None, None] or not all(s is None or 0 < s < float("inf") for s in sides):
+            return None
+        return sides
+
+    def _plan(self):
+        wanted = self._wanted()
+        colors = self.studio.colors
+        with QSignalBlocker(self.tree):
+            for key, item in self.items.items():
+                plan = plan_resize(self.studio.profiles[key], *wanted) if wanted else None
+                self.plans[key] = plan
+                item.setDisabled(bool(plan and plan.problem))
+                text, color = "", "sub"
+                if plan and plan.problem:
+                    text = plan.problem
+                elif plan and not plan.changed:
+                    text = "Already this size"
+                elif plan:
+                    text, color = size_text(plan.size), "text"
+                if plan and plan.stretch >= 0.0005:
+                    text += f"   ·   Stretches {plan.stretch:.1%}"
+                    if plan.stretch > 0.01:
+                        color = "warning"
+                item.setText(2, text)
+                item.setToolTip(2, text)
+                item.setForeground(2, QColor(colors[color]))
+        self._count()
+
+    def _count(self, *_):
+        count = len(self.chosen())
+        self.apply.setText(f" Set size of {count_text(count)}" if count else " Set size")
+        self.apply.setEnabled(bool(count))
+
+    def chosen(self):
+        return {k: plan for k, plan in self.plans.items()
+                if plan and plan.changed and not plan.problem and self.items[k].checkState(0) == CHECKED}
+
+
+class SizeActions:
+    def setup_sizing(self):
+        self.batches = []  # {key: (layout before, layout after)} of every batch that undo may still reach
+
+    def batch_size(self):
+        """Several selected artboards, or else all of them."""
+        if self.busy or self.pending or not self.profiles or not self.piece_editor.apply_fields():
+            return
+        self._commit()
+        checked = self.tree.checked
+        dialog = SizeDialog(self, [k for k in self.profiles if len(checked) < 2 or k in checked])
+        accepted, plans = dialog.exec(), dialog.chosen()
+        dialog.deleteLater()
+        if accepted and plans and not self.busy:
+            self.resize_artboards({k: plan for k, plan in plans.items() if k in self.profiles})
+
+    def resize_artboards(self, plans):
+        # The open artboard joins in even if its size stays, so that Ctrl+Z works right after this.
+        batch = {}
+        for key in dict.fromkeys([*plans, self.active]):
+            if key is None:
+                continue
+            p = self.profiles[key]
+            state = self.history.setdefault(key, History(measurements(p)))
+            if plan := plans.get(key):
+                self.invalid_totals.pop(key, None)
+                p.panel_widths, p.height_mm = plan.panel_widths, plan.height_mm
+                p.mark_edited()
+            before, state.committed = state.committed, measurements(p)
+            state.undo = [*state.undo, before][-60:]
+            state.redo.clear()
+            batch[key] = before, state.committed
+        self.batches = [*self.batches, batch][-60:]
+        self.restored.clear()
+        moved = self._show_sizes(plans)
+        self._status(f"Changed the size of {count_text(len(plans))}. Ctrl+Z takes it back."
+                     + (" Arranged them again so they don't overlap." if moved else ""), temporary=True)
+
+    def _show_sizes(self, keys):
+        """Bring the list, the canvas and the settings up to date. Says if artboards had to move."""
+        scene = self.canvas.scene
+        apart = not overlapping(scene.rects)
+        for key in keys:
+            self.tree.refresh(key)
+        scene.update_boards(keys)
+        if self.active in keys:
+            self._sync(edited=True)
+        else:
+            self.schedule_recovery()
+            self._enable()
+        self.canvas._bound_pan()
+        self.canvas.update()
+        if apart and overlapping(scene.rects):
+            self.canvas.arrange()
+            return True
+        return False
+
+    def _batch_step(self, direction, layout):
+        """Undo or redo the rest of a batch, except for artboards that were changed since."""
+        batch = next((b for b in self.batches if self.active in b
+                      and b[self.active][direction > 0] is layout), None)
+        keys = []
+        for key, layouts in (batch or {}).items():
+            state = self.history.get(key)
+            if key == self.active or key not in self.profiles or state is None:
+                continue
+            source, target = (state.undo, state.redo) if direction < 0 else (state.redo, state.undo)
+            if source and source[-1] is layouts[direction > 0]:
+                target.append(state.committed)
+                state.committed = source.pop()
+                self.invalid_totals.pop(key, None)
+                for name, value in state.committed.items():
+                    setattr(self.profiles[key], name, value)
+                self.profiles[key].mark_edited()
+                keys.append(key)
+        if keys:
+            self._show_sizes(keys)
+            later = len(batch) - 1 - len(keys)
+            self._status(f"{'Took back' if direction < 0 else 'Set again'} the size of {count_text(len(keys) + 1)}."
+                         + (f" {count_text(later)} changed since then stay as they are." if later else ""), temporary=True)

@@ -77,6 +77,7 @@ class Drawer(QFrame):
             ("Clear selection", lambda: w.select_artboard(False)),
             ("Add highlighted rows to export", lambda: tree.check(tree.selected_keys(), True)),
             ("Exclude highlighted rows", lambda: tree.check(tree.selected_keys(), False)),
+            ("Batch size…", w.batch_size),
             ("Rename    F2", lambda: w.rename(w.active) if w.active else None),
             ("Get Illustrator names", lambda: w.fetch_names()),
             ("Remove highlighted rows    Del", w.remove_selected),

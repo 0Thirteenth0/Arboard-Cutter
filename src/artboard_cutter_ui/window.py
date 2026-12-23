@@ -31,11 +31,12 @@ from .floating import FloatingInspector
 from .library import ArtworkActions
 from .printing import PrintActions
 from .session import JobActions
+from .sizing import SizeActions
 from .style import PALETTES, icon, stylesheet
 from .workers import Workers
 
 
-class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
+class Studio(Editor, ArtworkActions, SizeActions, PrintActions, JobActions, QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Artboard Cutter")
@@ -73,6 +74,7 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.drawer = Drawer(self)
         self.tree = self.drawer.tree
         self.setup_library()
+        self.setup_sizing()
         self.left = box("workspace", vertical=True, spacing=0)
         self.left.layout().addWidget(self.preview_area, 1)
         self.left.layout().addWidget(line())
@@ -152,6 +154,7 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.selection_hint.setVisible(not self.canvas.inspector_open and width >= 970)
         self.doc_icon.setVisible(width >= 870)
         self.show_guides.setText("" if compact else " Guides")
+        self.size_button.setText("" if compact else " Batch size")
         self.mode.setFixedWidth(144 if width < 970 else 185)
         self.exit_focus.move(max(0, width - 158), 10)
         self.summary.setVisible(width >= 1080 and bool(self.tree.checked) and not self._exporting)
@@ -252,6 +255,7 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
             "Shift-click to add an artboard or Shift-drag a box to add every artboard it touches. "
             "Ctrl-click toggles one artboard. Ctrl+A selects all artboards after imports finish. "
             "The bottom format picker changes all selected artboards. Mixed formats keeps each choice. "
+            "Batch size sets one finished size for the selected artboards, or for all of them. "
             "Drag a selected title to move the selection. Esc cancels a drag. Double-click to focus. "
             "Drag the settings header to move it or double-click it to restore automatic placement. "
             "Choose a file-list row to preview it. Its checkbox controls the same export selection. "
@@ -306,6 +310,9 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.next = self.button("", "Next page", lambda: self.change_page(1), "next")
         self.navigation = row(self.previous, self.page_label, self.next, spacing=2)
         self.navigation.hide()
+        self.size_button = self.button(" Batch size", "Set one size for the selected artboards, or for all of them",
+                                       self.batch_size, "resize")
+        self.size_button.hide()
         self.show_guides = self.button(" Guides", "Show or hide guides   Ctrl+G", self._guides, "eye")
         self.show_guides.setCheckable(True)
         self.show_guides.setChecked(True)
@@ -313,7 +320,7 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.toggle_inspector = self.button("", "Show or hide inspector   Ctrl+I", self._toggle_inspector,
                                             "inspector")
         self.toggle_inspector.setCheckable(True)
-        for child in (self.doc_icon, self.name, self.navigation, self.selection_hint, self.show_guides,
+        for child in (self.doc_icon, self.name, self.navigation, self.selection_hint, self.size_button, self.show_guides,
                       self.toggle_inspector):
             top.layout().addWidget(child, int(child is self.name))
         area.layout().addWidget(top)
@@ -533,6 +540,8 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.snap_button.setEnabled(self.canvas.scene.multi)
         self.map_button.setEnabled(self.canvas.scene.multi)
         self.toggle_inspector.setEnabled(loaded)
+        self.size_button.setVisible(self.canvas.scene.multi)
+        self.size_button.setEnabled(idle and not self.pending)
         self.canvas.can_move = idle
         self.fit_button.setText(" Fit all" if self.canvas.scene.multi else " Fit")
         if not idle:

@@ -68,6 +68,8 @@ The shared canvas displays your files together at a common physical scale. **Exp
 
 Below the preview, switch between **Print pieces**, **File list** and **Activity log**. Click the active tab again to collapse the strip. The output folder, format and export button stay at the bottom while you scroll the settings.
 
+**Batch size**, above the canvas, sets one finished size for the selected artboards, or for all of them when fewer than two are selected. The width and height exclude bleed. Empty one of them to keep the shape of each artwork. If most artboards share a size, the boxes start with it and the window names the ones that differ. **After** shows the new size and how much the artwork would stretch. Untick what should stay as it is. Panels keep their share of the width. LED screen and Manual layouts keep their size. One **Ctrl+Z** takes back the batch, except on artboards you edited since.
+
 The bottom format picker applies your choice to every selected artboard. **Mixed formats** preserves the existing settings until you choose a format. For example, you can export a PDF and a TIFF together. Preflight shows how many artboards use each format. Use the inspector’s **Output** tab to edit just the named artwork.
 
 Use **Ctrl+O** to add files, **Ctrl+S** to save a job, **Ctrl+0** to fit the preview and **Ctrl+Enter** to open export preflight. **Ctrl+I** hides or shows the inspector. In the queue, **Space** toggles the focused row or group. The **More** menu contains batch actions.
