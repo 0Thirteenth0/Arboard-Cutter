@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Delete key
+
+- **Del** removes the selected artboards, the highlighted rows of the file list, or the chosen piece of a Manual layout. Source files stay on disk.
+- **Ctrl+Z** brings removed artboards back with their settings and place. **Ctrl+Y** removes them again.
+
 ## [1.7.2]
 
 ### Save before closing

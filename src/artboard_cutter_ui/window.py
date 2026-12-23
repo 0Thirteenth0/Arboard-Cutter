@@ -105,6 +105,8 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
             ("Ctrl+Y", self.redo.click), ("F1", self.help), ("Ctrl+I", self.toggle_inspector.click),
         ]:
             QShortcut(shortcut, self, activated=action)
+        # Text boxes keep the key for themselves. Holding it down must not empty the job.
+        QShortcut("Delete", self, activated=self.delete_selected).setAutoRepeat(False)
 
     @property
     def busy(self):
@@ -201,8 +203,8 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.save_button = self.button(" Save job", "Save job   Shift+S or Ctrl+S\nSave As   Ctrl+Shift+S",
                                        self.save_job_dialog, "save")
         self.brand = label("Artboard Cutter", "brand")
-        self.undo = self.button("", "Undo layout change   Ctrl+Z", lambda: self._history(-1), "undo")
-        self.redo = self.button("", "Redo layout change   Ctrl+Y", lambda: self._history(1), "redo")
+        self.undo = self.button("", "Undo   Ctrl+Z", lambda: self._history(-1), "undo")
+        self.redo = self.button("", "Redo   Ctrl+Y", lambda: self._history(1), "redo")
         self.menu_button = self.button("", "Appearance and shortcuts", self._menu, "settings")
         divider = line(True)
         divider.setFixedHeight(22)
@@ -267,7 +269,9 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
             "Ctrl+Shift+S    Save As in the output folder\nCtrl+Enter    Export selected\n"
             "Ctrl+J    Toggle file list\nCtrl+0    Fit all\nCtrl+1    Focus artwork\n"
             "Ctrl+Shift+A    Auto-arrange\nCtrl+G    Toggle guides\n"
-            "Ctrl+I    Toggle inspector\nAlt+D    Edit output path\nCtrl+Z / Ctrl+Y    Undo / redo layout changes")
+            "Ctrl+I    Toggle inspector\nAlt+D    Edit output path\n"
+            "Del    Remove the selected artboards, or the chosen piece in Manual. Files stay on disk\n"
+            "Ctrl+Z / Ctrl+Y    Undo / redo layout changes and removals")
 
     def about(self):
         self.message("About Artboard Cutter",
@@ -441,6 +445,7 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         if visible == canvas.inspector_open:
             return
         canvas.inspector_open = visible
+        canvas.piece_picked = False
         if self.active in self.profiles:
             self._title()
         self.toggle_inspector.setChecked(visible)
@@ -537,8 +542,8 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.open_button.setEnabled(idle)
         self.save_button.setEnabled(idle and bool(self.profiles or self.pending))
         self.load_button.setEnabled(idle)
-        self.undo.setEnabled(idle and bool(state and state.undo))
-        self.redo.setEnabled(idle and bool(state and state.redo))
+        self.undo.setEnabled(idle and bool(self.removed or state and state.undo))
+        self.redo.setEnabled(idle and bool(self.restored or state and state.redo))
         self.inspector.setEnabled(idle and bool(self.profile))
         self.browse.setEnabled(idle)
         self.mode.setEnabled(idle and loaded and not self.select_after_imports)
