@@ -30,7 +30,7 @@ Artwork stays on your computer. Both builds include Python and Qt. They are **un
 | **LED screen** | Booth walls with a screen opening | Position the opening to create left, right, top and bottom pieces. The center stays out of the finished print. |
 | **Manual** | Custom panels and gaps | Split panels into rows, resize pieces from a fixed reference point and snap adjacent edges together. |
 
-Click an artboard to open its inspector. **Shift-click** or **Shift-drag** to add more, **Ctrl-click** to toggle one, or **Ctrl+A** to select all. **Export selected** prints the blue-outlined artboards. The bottom bar shows how many artboards and panels will print. **Mixed formats** keeps each artboard’s format until you choose one for the whole selection.
+Click an artboard to open its inspector. Drag from empty canvas to select with a box, **Shift-click** or **Shift-drag** to add more, **Ctrl-click** to toggle one, or **Ctrl+A** to select all. **Export selected** prints the blue-outlined artboards. The bottom bar shows how many artboards and panels will print. **Mixed formats** keeps each artboard’s format until you choose one for the whole selection.
 
 [Canvas controls](docs/guide.md#queue-and-live-preview) · [LED and Manual examples](docs/qt-migration.md#led-screens-and-manual-panels) · [Bleed and overlap](docs/guide.md#dimensions-bleed-and-overlap)
 

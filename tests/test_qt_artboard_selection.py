@@ -69,12 +69,11 @@ class ArtboardSelectionTests(DesktopCase):
         for button in (MIDDLE, Qt.MouseButton.RightButton):
             self.click(start, button)
             self.expect_selected(True)
-        for button in (LEFT, MIDDLE):
-            QTest.mousePress(self.c, button, pos=start)
-            QTest.mouseMove(self.c, start + QPoint(30, 0))
-            QTest.mouseRelease(self.c, button, pos=start)
-            self.expect_selected(True)
-            self.assertEqual(self.c.proof_index, index)
+        QTest.mousePress(self.c, MIDDLE, pos=start)
+        QTest.mouseMove(self.c, start + QPoint(30, 0))
+        QTest.mouseRelease(self.c, MIDDLE, pos=start)
+        self.expect_selected(True)
+        self.assertEqual(self.c.proof_index, index)
         self.click(start)
         self.expect_selected(False)
         self.click(self.inside(), MIDDLE)
