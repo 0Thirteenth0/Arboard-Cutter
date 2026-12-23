@@ -29,6 +29,7 @@ from src.artboard_cutter_core.recovery import (
 )
 from src.artboard_cutter_core.settings import (
     EXPORT_PRESET_FIELDS,
+    SWITCHES,
     AppSettings,
     default_output_dir,
     load_settings,
@@ -432,7 +433,8 @@ class JobActions:
         if self.busy or not preset or not self.profile:
             return
         values = defaults(AppSettings(**preset))
-        values["overlap_marks"] = str(values["overlap_marks"]).casefold() == "true"
+        for key in SWITCHES:
+            values[key] = str(values[key]).casefold() == "true"
         for key, value in values.items():
             setattr(self.profile, key, value)
         self.profile.raster_export_format = values["export_format"]

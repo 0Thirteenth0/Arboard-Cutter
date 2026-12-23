@@ -114,6 +114,12 @@ The Widths field and Activity log show calculated widths to three decimal places
 
 TIFF and JPG round the positions of panel edges on one pixel grid across the artwork. Equal panels can differ by one pixel so that the length stays accurate across a long run. At 150 DPI, 100 panels of 50 mm with no bleed or overlap span 29,528 pixels, or 5,000.075 mm. Preflight reports the assembled width including outside bleed and counts repeated overlap only once. PDF page dimensions use the requested physical size.
 
+### Turning bleed and overlap off
+
+The switch beside **Bleed & overlap** turns bleed, overlap and overlap marks off together for the current artwork. Its panels print at their finished size, and the full source artwork is scaled to that size. The values you typed stay with the artwork, so switching it on again brings them back, also in a saved job, a preset or after a restart. New artwork starts with the switch as it is on the current artwork, like the other settings.
+
+While it is off, **Bleed and overlap off** shows below the canvas, and the check before exporting lists the artboards it applies to. A job that contains one is saved in version 4, which earlier versions of Artboard Cutter cannot open.
+
 ### Outside bleed
 
 In Vertical mode, bleed extends the left edge of the first panel, the right edge of the last panel, and the top and bottom of every panel.
@@ -211,11 +217,15 @@ When switching RGB to CMYK, **Embed only** uses the same default ink separation 
 
 Rendering intents are Perceptual, Relative Colorimetric, Saturation, and Absolute Colorimetric. They affect conversion, not Embed only.
 
+### Color mode of the artwork
+
+**Artwork color**, at the top of the settings panel, shows what the current page is made of: CMYK, RGB, Gray, or a mix such as **CMYK + RGB**. Black text beside another mode doesn't count as a mix. **spot** means the page uses named colors, such as cut lines. Point at it to read their names. Swatches that nothing uses and hidden layers are left out. This is the source file, not the **Color** chosen for raster export.
+
 ## Presets and saved jobs
 
 ### Export presets
 
-Presets store bleed, overlap and its mode, overlap marks and their opacity, DPI, color mode, export mode and format, and ICC settings. Select a preset and click **Apply** to load it. **Save** stores the current export settings under a name, and **Delete** removes that preset.
+Presets store bleed, overlap and its mode, whether both are switched on, overlap marks and their opacity, DPI, color mode, export mode and format, and ICC settings. Select a preset and click **Apply** to load it. **Save** stores the current export settings under a name, and **Delete** removes that preset.
 
 Presets do **not** change panel widths, height, output name, or output folder. Use **Panels / Set**, **+ Panel**, or direct width editing to change the layout.
 

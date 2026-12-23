@@ -17,6 +17,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Del** removes the selected artboards, the highlighted rows of the file list, or the chosen piece of a Manual layout. Source files stay on disk.
 - **Ctrl+Z** brings removed artboards back with their settings and place. **Ctrl+Y** removes them again.
 
+### Bleed and overlap switch
+
+- A switch beside **Bleed & overlap** turns both off for the artwork, along with the overlap marks. Panels then print at their finished size. Turning it on brings back the same values, also after saving, closing and undo.
+- The canvas, the status line and the check before exporting say when it is off. Existing jobs and presets open with it on.
+- A job with it off is saved as version 4. Earlier versions refuse to open it, because they would print the bleed.
+
+### Artwork color
+
+- The settings panel shows the color mode the artwork uses: CMYK, RGB, Gray or a mix, with spot colors such as cut lines named in the tooltip.
+
 ## [1.7.2]
 
 ### Save before closing

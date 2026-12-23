@@ -16,7 +16,8 @@ from .output_io import FileRevision, OutputPlan, protect_sources
 from .profiles import ArtworkProfile
 from .settings import default_app_data_dir
 
-JOB_FILE_VERSION = 3
+JOB_FILE_VERSION = 4
+CUTS_JOB_VERSION = 3
 MARKS_JOB_VERSION = 2
 LEGACY_JOB_FILE_VERSION = 1
 JOB_FILE_EXTENSION = ".artboard-job"
@@ -88,10 +89,14 @@ def save_job(
     # A v1 reader would discard the marks or silently print the previous
     # widths while a panel count is still awaiting Set.
     needs_v2 = any(p.overlap_marks or p.pending_panel_count is not None for p in profiles)
+    if any(not p.bleed_on for p in profiles):
+        version = JOB_FILE_VERSION  # an earlier reader would print the bleed that is switched off
+    elif any(p.cuts for p in profiles):
+        version = CUTS_JOB_VERSION
+    else:
+        version = MARKS_JOB_VERSION if needs_v2 else LEGACY_JOB_FILE_VERSION
     payload = {
-        "version": JOB_FILE_VERSION if any(p.cuts for p in profiles) else (
-            MARKS_JOB_VERSION if needs_v2 else LEGACY_JOB_FILE_VERSION
-        ),
+        "version": version,
         "profiles": [asdict(profile) for profile in profiles],
     }
     if output_dir is not None:
@@ -161,7 +166,7 @@ def _read_payload(path: Path) -> dict:
     if (
         not isinstance(payload, dict)
         or type(payload.get("version")) is not int
-        or payload["version"] not in (LEGACY_JOB_FILE_VERSION, MARKS_JOB_VERSION, JOB_FILE_VERSION)
+        or payload["version"] not in (LEGACY_JOB_FILE_VERSION, MARKS_JOB_VERSION, CUTS_JOB_VERSION, JOB_FILE_VERSION)
         or not isinstance(payload.get("profiles"), list)
     ):
         raise ValueError("Unsupported or invalid Artboard Cutter job file.")
@@ -207,7 +212,7 @@ def _load_profiles(payload: dict) -> list[ArtworkProfile]:
                     raise ValueError("Invalid canvas position.")
                 values["canvas_position"] = tuple(position)
             if values.get("cuts") is not None:
-                if payload["version"] < JOB_FILE_VERSION:
+                if payload["version"] < CUTS_JOB_VERSION:
                     raise ValueError("Two-dimensional cuts require a version 3 job.")
                 values["cuts"] = Cuts.from_job(values["cuts"])
             profile = ArtworkProfile(**values)
@@ -241,7 +246,7 @@ def _load_profiles(payload: dict) -> list[ArtworkProfile]:
                 or profile.source_page_index >= profile.source_page_count
             ):
                 raise ValueError("source page values are invalid")
-            for field_name in ("selected", "preserve_vectors", "source_changed", "overlap_marks"):
+            for field_name in ("selected", "preserve_vectors", "source_changed", "overlap_marks", "bleed_on"):
                 if not isinstance(getattr(profile, field_name), bool):
                     raise TypeError(f"{field_name} must be true or false")
             for field_name in ("original_width_mm", "original_height_mm"):

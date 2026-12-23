@@ -12,6 +12,7 @@ from .modes import normalize_export_mode
 from .overlap_marks import DEFAULT_MARK_OPACITY
 
 EXPORT_PRESET_FIELDS = (
+    "bleed_on",
     "bleed_mm",
     "overlap_mm",
     "overlap_mode",
@@ -25,6 +26,7 @@ EXPORT_PRESET_FIELDS = (
     "icc_profile_path",
     "rendering_intent",
 )
+SWITCHES = ("bleed_on", "overlap_marks")
 
 WINDOW_GEOMETRY_PATTERN = re.compile(
     r"([1-9]\d{0,5})x([1-9]\d{0,5})(?:(\+?-\d{1,6}|\+\d{1,6})(\+?-\d{1,6}|\+\d{1,6}))?"
@@ -44,8 +46,9 @@ def normalize_export_presets(presets) -> dict[str, dict[str, str]]:
             for key in EXPORT_PRESET_FIELDS
             if key in values and values[key] is not None
         }
-        if "overlap_marks" in preset:
-            preset["overlap_marks"] = str(preset["overlap_marks"].strip().casefold() == "true")
+        for key in SWITCHES:
+            if key in preset:
+                preset[key] = str(preset[key].strip().casefold() == "true")
         normalized[name] = preset
     return normalized
 
@@ -71,6 +74,7 @@ class AppSettings:
     window_geometry: str = ""
     overlap_marks: bool = False
     overlap_mark_opacity: str = str(DEFAULT_MARK_OPACITY)
+    bleed_on: bool = True
 
 
 def default_app_data_dir() -> Path:
@@ -110,7 +114,7 @@ def _read_settings(settings_path: Path) -> AppSettings:
     values = {k: v for k, v in data.items() if k in AppSettings.__dataclass_fields__}
     collection_fields = {"recent_files", "recent_output_dirs", "presets"}
     for key in list(values):
-        expected_type = bool if key == "overlap_marks" else str
+        expected_type = bool if key in SWITCHES else str
         if key not in collection_fields and not isinstance(values[key], expected_type):
             values.pop(key)
     settings = AppSettings(**values)

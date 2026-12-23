@@ -56,7 +56,7 @@ class Board:
     def from_profile(cls, profile):
         try:
             widths = parse_widths_list(profile.panel_widths)
-            w, h, b = sum(widths), float(profile.height_mm), float(profile.bleed_mm or 0)
+            w, h, b = sum(widths), float(profile.height_mm), profile.active_bleed_mm if profile.bleed_mm else 0.0
             if (not widths or min(widths) <= 0 or min(w, h) <= 0 or b < 0
                     or not math.isfinite(w + h + 2 * b)):
                 raise ValueError

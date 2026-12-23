@@ -64,7 +64,7 @@ def plan_resize(profile: ArtworkProfile, width: float | None, height: float | No
         return Resize(problem="LED screen and Manual sizes are fixed")
     source = profile.original_width_mm, profile.original_height_mm
     try:
-        bleed = float(profile.bleed_mm)
+        bleed = profile.active_bleed_mm
         if width is None or height is None:
             if not all(source):
                 return Resize(problem="Original size unknown")
