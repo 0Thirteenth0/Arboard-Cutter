@@ -522,6 +522,7 @@ class ArtworkActions:
         self._cancel_preview()
         self.canvas.cache.cancel()
         self.canvas.clear_image("Rendering preview…")
+        self.artwork_color.setText("Reading…")
         self.next_preview = key
         self._start_preview()
 
@@ -540,18 +541,20 @@ class ArtworkActions:
             if large_source(path):
                 doc = self.workers.renderer.call("preview", path, index, cancelled=cancel.is_set)
             else:
-                doc = load_document(path, index, preview_only=True, cancelled=cancel.is_set)
+                doc = load_document(path, index, preview_only=True, cancelled=cancel.is_set, with_colors=True)
             if cancel.is_set():
                 return None
             source = doc.profile
             return preview_image(doc.image), SourcePage(
-                source.source_revision, source.original_width_mm, source.original_height_mm, source.source_page_count)
+                source.source_revision, source.original_width_mm, source.original_height_mm, source.source_page_count,
+                doc.colors)
 
         def finished(result, error):
             self.current_preview = None
             if not self._closing and not cancel.is_set() and key == self.active:
                 if error:
                     self.canvas.cache.fail(key)
+                    self.show_colors(None)
                     self.canvas.message = "Preview unavailable · See Activity log"
                     self.canvas.update()
                     self.log(f"[WARN] Cannot render {p.file_path}: {error_message(error)}")
@@ -559,6 +562,7 @@ class ArtworkActions:
                     image, page = result
                     self.canvas.cache.remember(key, image, page)
                     self.canvas.set_image(image)
+                    self.show_colors(page.colors)
                     if self._exporting:
                         self.deferred_preview = key, page
                     else:

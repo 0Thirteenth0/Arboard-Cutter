@@ -195,10 +195,8 @@ class PieceInspector(QFrame):
 
     def _validate(self, cuts):
         p = self.studio.profile
-        bleed = float(p.bleed_mm)
-        overlap = float(p.overlap_mm) if p.overlap_mm.strip() else 2 * bleed
         width, height = self.size_mm()
-        build_layout([width], height, bleed, overlap, p.overlap_mode.strip(), cuts)
+        build_layout([width], height, p.active_bleed_mm, p.active_overlap_mm, p.overlap_mode.strip(), cuts)
 
     def sync(self):
         w = self.studio

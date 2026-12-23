@@ -41,7 +41,7 @@ def _dispatch(action, args, cancelled, publish):
             raise ExportCancelled("Export cancelled during preflight.")
 
     if action == "preview":
-        return load_document(*args, preview_only=True, cancelled=cancelled)
+        return load_document(*args, preview_only=True, cancelled=cancelled, with_colors=True)
     if action == "thumbnail":
         path, page, edge = args
         return load_document(path, page, preview_only=True, cancelled=cancelled, max_pixels=edge).image
