@@ -234,6 +234,57 @@ class CanvasTests(DesktopCase):
         self.assertEqual(w.tree.checked, {a, b})
         self.assertEqual(w.tree.selected_keys(), [other])
 
+    def test_plain_box_from_empty_canvas_replaces_the_selection(self):
+        a, b = self.queue(self.row(), self.row(self.other, selected=False))
+        c, w = self.c, self.w
+        for key, other in ((b, a), (a, b), (b, a)):
+            art = self.box(key)
+            start = art.bottomLeft().toPoint() + QPoint(6, 6)
+            QTest.mousePress(c, LEFT, pos=start)
+            QTest.mouseMove(c, start + QPoint(20, -14))
+            self.assertEqual(c.highlighted_boards, {key})
+            self.assertEqual(w.tree.checked, {other})
+            QTest.mouseRelease(c, LEFT, pos=start + QPoint(20, -14))
+            self.assertEqual(w.tree.checked, {key})
+        self.drag(QPoint(2, 2), c.rect().bottomRight() - QPoint(4, 4))
+        self.assertEqual(w.tree.checked, {a, b})
+        self.drag(QPoint(2, 2), QPoint(8, 8))
+        self.assertFalse(w.tree.checked)
+        self.assertEqual(c.pan, QPointF())
+        self.assertTrue(all(p.canvas_position is None for p in w.profiles.values()))
+
+    def test_plain_box_on_many_artboards_shows_only_what_it_touches(self):
+        keys = self.queue(*(self.row(self.png(f"Many{i}"), selected=i == 27) for i in range(28)))
+        c = self.c
+        self.wait(lambda: len(c.cache.thumbs) == len(keys))
+        start = QPoint(2, 2)
+        QTest.mousePress(c, LEFT, pos=start)
+        QTest.mouseMove(c, self.box(keys[0]).center().toPoint())
+        c.grab()
+        self.assertFalse(c.kept_boards)
+        self.assertEqual(c.highlighted_boards, {keys[0]})
+        self.assertTrue(c.cancel_drag())
+        QTest.mouseRelease(c, LEFT, pos=start)
+        self.assertEqual(self.w.tree.checked, {keys[27]})
+
+    def test_dragging_open_artwork_moves_its_artboard_and_a_click_still_picks_a_panel(self):
+        self.open_pair()
+        c, w = self.c, self.w
+        w.pick_board(self.a)
+        self.wait()
+        before, other, job = self.box(self.a), self.box(self.b), freeze_job(self.a, w.profile)
+        spot = QPoint(round((before.left() + c.seam_x(0)) / 2), round(before.center().y()))
+        QTest.mouseMove(c, spot)
+        self.assertEqual(c.cursor().shape(), Qt.CursorShape.OpenHandCursor)
+        QTest.mouseClick(c, LEFT, pos=spot)
+        self.assertEqual(c.proof_index, 0)
+        self.assertIsNone(w.profile.canvas_position)
+        self.drag(spot, QPoint(31, 47), Qt.KeyboardModifier.AltModifier)
+        self.assertLess((self.box(self.a).topLeft() - before.topLeft() - QPointF(31, 47)).manhattanLength(), .01)
+        self.assertLess((self.box(self.b).topLeft() - other.topLeft()).manhattanLength(), .01)
+        self.assertEqual(job, freeze_job(self.a, w.profile))
+        self.assertEqual(w.tree.checked, {self.a})
+
     def test_box_starting_on_a_seam_or_opening_does_not_edit_layout(self):
         self.open_pair()
         w, c = self.w, self.c
