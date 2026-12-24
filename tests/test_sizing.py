@@ -222,10 +222,11 @@ class BatchSizeTests(DesktopCase):
 
         def off(d):
             self.assertEqual((d.bleed_edit.text(), d.overlap_edit.text()), ("2", "4"))
-            self.assertTrue(d.switch.button(1).isChecked())
+            self.assertTrue(d.switch.isChecked())
+            self.assertFalse(d.allowance.isHidden())
             self.assertFalse(d.apply.isEnabled())
-            d.switch.button(0).click()
-            self.assertFalse(d.bleed_edit.isEnabled())
+            d.switch.click()
+            self.assertTrue(d.allowance.isHidden())
             self.assertEqual(d.items[self.keys[0]].text(3), "2 / 4 mm → Off")
             d.apply.click()
         self.run_batch(off)
@@ -234,7 +235,10 @@ class BatchSizeTests(DesktopCase):
         self.assertEqual([b.bleed for b in w.canvas.scene.boards.values()], [0, 0, 0])
 
         def on(d):
-            d.switch.button(1).click()
+            self.assertTrue(d.allowance.isHidden())
+            d.switch.click()
+            self.assertFalse(d.allowance.isHidden())
+            self.assertEqual((d.bleed_edit.text(), d.overlap_edit.text()), ("2", "4"))
             d.bleed_edit.setText("3")
             d.overlap_edit.setText("")
             d.apply.click()
@@ -253,23 +257,25 @@ class BatchSizeTests(DesktopCase):
         before = self.bleeds()
 
         def act(d):
-            self.assertEqual((d.bleed_edit.text(), d.bleed_edit.placeholderText()), ("", "Mixed"))
-            self.assertEqual(d.switch.checkedId(), -1)
+            self.assertEqual((d.bleed_on, d.switch.offset), (None, 0.5))
+            self.assertTrue(d.allowance.isHidden())
             d.width_edit.setText("60")
             d.apply.click()
         self.run_batch(act)
         self.assertEqual(self.bleeds(), before)
 
         def wrong(d):
+            d.switch.click()
+            self.assertEqual((d.bleed_edit.text(), d.bleed_edit.placeholderText()), ("", "Mixed"))
             for text in ("-1", "x", "inf"):
                 QTest.keyClicks(d.bleed_edit, text)
                 self.assertFalse(d.apply.isEnabled(), text)
                 d.bleed_edit.clear()
-            self.assertEqual(d.plans[a].bleed, {})  # empty again, so each keeps its own
+            self.assertEqual([d.plans[k].bleed for k in (a, b)], [{}, {"bleed_on": True}])  # empty again, so each keeps its own
             QTest.keyClicks(d.bleed_edit, "7")
             d.apply.click()
         self.run_batch(wrong)
-        self.assertEqual([v[:2] for v in self.bleeds()], [(True, "7"), (False, "7")])
+        self.assertEqual([v[:2] for v in self.bleeds()], [(True, "7")] * 2)
 
     def test_moved_artboards_do_not_end_up_on_each_other(self):
         self.open([("20", "20")] * 3)

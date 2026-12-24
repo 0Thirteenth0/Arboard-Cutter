@@ -7,13 +7,13 @@ from functools import partial
 
 from PySide6.QtCore import QSignalBlocker, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPixmap
-from PySide6.QtWidgets import QButtonGroup, QDialog, QHeaderView, QTreeWidget, QTreeWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QHeaderView, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout
 
 from src.artboard_cutter_core.layout import format_panel_label
 from src.artboard_cutter_core.sizing import Allowance, finished_size, plan_resize, same_size, usual_size
 
 from .boards import overlapping
-from .controls import Field, above, box, label, line, row
+from .controls import Field, Switch, above, label, line, row
 from .editor import History, measurements
 
 CHECKED, CLEAR = Qt.CheckState.Checked, Qt.CheckState.Unchecked
@@ -79,23 +79,20 @@ class SizeDialog(QDialog):
             else:
                 edit.setText(value)
                 edit.setPlaceholderText("Auto" if edit is self.overlap_edit else "")
-        segment = box("segment", margins=(3, 3, 3, 3), spacing=3)
-        self.switch = QButtonGroup(self)
-        for text, on, tip in (("On", True, "Print with bleed and overlap"),
-                              ("Off", False, "Print at the finished size. Each artboard remembers its values")):
-            button = studio.button(text, tip, partial(self._switch, on), kind="outline")
-            button.setAccessibleName(f"Bleed and overlap {text.lower()}")
-            button.setAutoDefault(False)
-            button.setCheckable(True)
-            button.setFixedSize(52, 24)
-            button.setChecked(self.bleed_on is on)
-            self.switch.addButton(button, int(on))
-            segment.layout().addWidget(button)
-        segment.setFixedHeight(32)
-        divider = line(True)
-        settings = row(above("Width", self.width_edit), above("Height", self.height_edit), divider,
-                       above("Bleed & overlap", segment), above("Bleed", self.bleed_edit),
-                       above("Overlap", self.overlap_edit), None, spacing=12)
+        self.switch = Switch()
+        self.switch.setToolTip("Turn bleed and overlap on or off. Each artboard remembers its values.")
+        self.switch.setChecked(self.bleed_on is True)
+        if self.bleed_on is None:
+            self.switch.offset = 0.5  # some on, some off: the knob waits in the middle
+        self.switch.toggled.connect(self._switch)
+        holder = row(self.switch, None)
+        holder.setFixedHeight(32)
+        switch = above("Bleed & overlap", holder)
+        switch.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self.allowance = row(above("Bleed", self.bleed_edit), above("Overlap", self.overlap_edit), spacing=12)
+        settings = row(above("Width", self.width_edit), above("Height", self.height_edit), line(True),
+                       switch, self.allowance, None, spacing=12)
+        self.switch.setAccessibleName("Bleed and overlap")
         layout.addWidget(settings)
         layout.addWidget(label(
             "Finished size, without bleed. Empty one side to keep the shape of each artwork, or both to keep every size.", "sub"))
@@ -166,8 +163,8 @@ class SizeDialog(QDialog):
                 return None
             bleed, overlap = (None if edit in self.mixed and not edit.text().strip() else edit.text().strip()
                               for edit in (self.bleed_edit, self.overlap_edit))
-            if self.bleed_on is False:
-                bleed = overlap = None  # the values stay for when it is on again
+            if not self.bleed_on:
+                bleed = overlap = None  # out of sight, so each artboard keeps its values
             if not all(value is None or 0 <= float(value) < float("inf") for value in (bleed, overlap or None)):
                 return None
         except ValueError:
@@ -175,13 +172,12 @@ class SizeDialog(QDialog):
         return *sides, Allowance(self.bleed_on, bleed, overlap)
 
     def _plan(self):
-        for edit in (self.bleed_edit, self.overlap_edit):
-            edit.setEnabled(self.bleed_on is not False)
+        self.allowance.setVisible(self.bleed_on is True)
         self.hint.setText({
-            None: "Some artboards have bleed and overlap on and some off. They stay so until you choose.",
+            None: "Some artboards have bleed and overlap on and some off. They stay so until you use the switch.",
             False: "Bleed and overlap are off. Each artboard remembers its values.",
             True: "An empty overlap is twice the bleed.",
-        }[self.bleed_on] + (" Mixed values stay as they are until you type one." if self.mixed and self.bleed_on is not False else ""))
+        }[self.bleed_on] + (" Mixed values stay as they are until you type one." if self.mixed and self.bleed_on else ""))
         wanted = self._wanted()
         colors = self.studio.colors
         with QSignalBlocker(self.tree):
