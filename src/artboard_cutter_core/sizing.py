@@ -1,11 +1,12 @@
-"""One finished size for many artboards."""
+"""One finished size, and one bleed and overlap, for many artboards."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from .batch import validate_profile
 from .crop import Crop, span
+from .cuts import build_layout
 from .layout import artwork_scale, format_panel_widths, parse_widths_list
 from .profiles import ArtworkProfile
 
@@ -42,31 +43,73 @@ def usual_size(sizes) -> tuple[float, float] | None:
 
 
 @dataclass(frozen=True)
+class Allowance:
+    """Bleed and overlap to set. None leaves what an artboard has. An empty overlap is twice its bleed."""
+
+    on: bool | None = None
+    bleed_mm: str | None = None
+    overlap_mm: str | None = None
+
+    def changes(self, profile: ArtworkProfile) -> dict:
+        """The fields of an artboard that get another value."""
+        fields = {}
+        if self.on is not None and self.on != profile.bleed_on:
+            fields["bleed_on"] = self.on
+        for name in ("bleed_mm", "overlap_mm"):
+            value = getattr(self, name)
+            if value is not None and not _same_number(value, getattr(profile, name)):
+                fields[name] = value
+        return fields
+
+
+def _same_number(one: str, other: str) -> bool:
+    try:
+        return float(one) == float(other)
+    except ValueError:
+        return one.strip() == other.strip()
+
+
+@dataclass(frozen=True)
 class Resize:
-    """What a new size does to one artboard. A problem means that it keeps its size."""
+    """What the new settings do to one artboard. A problem means that it stays as it is."""
 
     panel_widths: str = ""
     height_mm: str = ""
     size: tuple[float, float] | None = None
     stretch: float = 0.0  # how much more one side is scaled than the other, 0.01 is 1%
-    changed: bool = False
+    changed: bool = False  # the size
+    bleed: dict = field(default_factory=dict)  # the bleed and overlap fields that change
+    note: str = ""
     problem: str = ""
 
 
-def plan_resize(profile: ArtworkProfile, width: float | None, height: float | None) -> Resize:
-    """Set the finished size. A side left as None follows from the shape of the artwork.
+def plan_resize(profile: ArtworkProfile, width: float | None, height: float | None,
+                allowance: Allowance = Allowance()) -> Resize:
+    """Set the finished size, bleed and overlap. One side left as None follows from the shape of the artwork,
+    and both left as None keep the size.
 
     Panels keep their share of the width, as when the total width is typed for one artboard.
     """
     now = finished_size(profile)
+    bleeds = allowance.changes(profile)
+    profile = replace(profile, **bleeds)
+    note = ""
     if profile.cuts:
-        if now and None not in (width, height) and same_size(now, (width, height)):
-            return Resize(size=now)
-        return Resize(problem="LED screen and Manual sizes are fixed")
+        if width is not None or height is not None:
+            if not (now and None not in (width, height) and same_size(now, (width, height))):
+                note = "LED screen and Manual sizes are fixed"
+                if not bleeds:
+                    return Resize(problem=note)
+        width = height = None
+    keep = width is None and height is None
     source = profile.artwork_size_mm
     try:
         bleed = profile.active_bleed_mm
-        if width is None or height is None:
+        if keep:
+            if not now:
+                return Resize(problem="Check its settings")
+            width, height = now
+        elif width is None or height is None:
             if not all(source):
                 return Resize(problem="Original size unknown")
             # The artwork covers the bleed too.
@@ -76,14 +119,19 @@ def plan_resize(profile: ArtworkProfile, width: float | None, height: float | No
                 width = round((height + 2 * bleed) * source[0] / source[1] - 2 * bleed, 6)
         if min(width, height) <= 0:
             return Resize(problem="Too small for its bleed")
-        widths = [width]
-        if now:
-            old = parse_widths_list(profile.panel_widths)
-            if len(old) > 1:
-                widths = [w / now[0] * width for w in old]
-                widths[-1] = width - sum(widths[:-1])
-        panels, tall = format_panel_widths(widths), str(height).removesuffix(".0")
-        validate_profile(replace(profile, panel_widths=panels, height_mm=tall), preview=True)
+        if keep:
+            widths, panels, tall = parse_widths_list(profile.panel_widths), profile.panel_widths, profile.height_mm
+        else:
+            widths = [width]
+            if now:
+                old = parse_widths_list(profile.panel_widths)
+                if len(old) > 1:
+                    widths = [w / now[0] * width for w in old]
+                    widths[-1] = width - sum(widths[:-1])
+            panels, tall = format_panel_widths(widths), str(height).removesuffix(".0")
+        values = validate_profile(replace(profile, panel_widths=panels, height_mm=tall), preview=True)
+        if profile.cuts:
+            build_layout(widths, height, values.bleed_mm, values.overlap_mm, values.overlap_mode, profile.cuts)
         stretch = 0.0
         if all(source):
             sx, sy, _ = artwork_scale(widths, height, bleed, *source)
@@ -91,8 +139,8 @@ def plan_resize(profile: ArtworkProfile, width: float | None, height: float | No
     except (ValueError, OverflowError) as exc:
         text = str(exc)
         return Resize(problem="Check its settings" if "could not convert" in text else text)
-    return Resize(panels, tall, (width, height), stretch,
-                  now is None or any(abs(a - b) > 0.0005 for a, b in zip(now, (width, height), strict=True)))
+    changed = now is None or any(abs(a - b) > 0.0005 for a, b in zip(now, (width, height), strict=True))
+    return Resize(panels, tall, (width, height), stretch, changed, bleeds, note)
 
 
 def cropped_size(profile: ArtworkProfile, crop: Crop | None) -> tuple[str, str]:

@@ -8,7 +8,7 @@ from PySide6.QtTest import QTest
 
 from src.artboard_cutter_core.cuts import Cuts, Piece
 from src.artboard_cutter_core.profiles import ArtworkProfile
-from src.artboard_cutter_core.sizing import plan_resize, usual_size
+from src.artboard_cutter_core.sizing import Allowance, plan_resize, usual_size
 from src.artboard_cutter_ui.sizing import CLEAR, SizeDialog
 from tests.qt_case import DesktopCase
 
@@ -50,6 +50,27 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(plan_resize(artwork(bleed_mm="?"), 1100, 400).problem)
         self.assertTrue(plan_resize(artwork(panel_widths="500 500", overlap_mm="40"), 60, 400).problem)
         self.assertEqual(plan_resize(artwork(panel_widths="?"), 1100, 400).panel_widths, "1100")
+
+    def test_bleed_and_overlap(self):
+        # Drawn without bleed: 20 mm around it stretches the artwork, and switching it off ends that.
+        art = artwork(1100., 400., bleed_mm="20", overlap_mm="40")
+        self.assertAlmostEqual(plan_resize(art, 1100, 400).stretch, 440 / 400 / (1140 / 1100) - 1)
+        off = plan_resize(art, None, None, Allowance(False))
+        self.assertEqual((off.changed, off.bleed, off.stretch), (False, {"bleed_on": False}, 0))
+        self.assertEqual((off.panel_widths, off.height_mm), (art.panel_widths, art.height_mm))
+        self.assertEqual(plan_resize(art, None, None, Allowance(True, "20.0", "40")).bleed, {})
+        self.assertEqual(plan_resize(art, None, None, Allowance(True, "10", "")).bleed, {"bleed_mm": "10", "overlap_mm": ""})
+        # The free side follows the new bleed.
+        self.assertEqual(plan_resize(artwork(1040., 540.), 2040, None, Allowance(True, "20", "")).size, (2040, 1040))
+        self.assertTrue(plan_resize(artwork(panel_widths="500 500"), None, None, Allowance(True, "20", "600")).problem)
+        self.assertTrue(plan_resize(artwork(panel_widths="?"), None, None, Allowance(False)).problem)
+
+    def test_fixed_layouts_take_the_bleed_only(self):
+        art = artwork(30., 30., cuts=LED)
+        plan = plan_resize(art, 1100, 400, Allowance(True, "2", "4"))
+        self.assertEqual((plan.changed, plan.size, plan.problem), (False, (30, 30), ""))
+        self.assertIn("fixed", plan.note)
+        self.assertTrue(plan_resize(art, None, None, Allowance(True, "2", "5")).problem)  # as wide as a piece
 
     def test_usual_size(self):
         board = (1100., 400.)
@@ -96,7 +117,7 @@ class BatchSizeTests(DesktopCase):
             self.assertFalse(d.odd.isHidden())
             self.assertEqual(list(d.chosen()), [odd])
             self.assertIn("1 artboard", d.apply.text())
-            self.assertEqual(d.items[self.keys[0]].text(2).split("   ")[0], "Already this size")
+            self.assertEqual(d.items[self.keys[0]].text(2), "Same")
             d.apply.click()
         self.run_batch(act)
         self.assertEqual(self.sizes(), [("1100", "400")] * 5)
@@ -191,6 +212,64 @@ class BatchSizeTests(DesktopCase):
             d.apply.click()
         self.run_batch(act)
         self.assertEqual(self.sizes(), [("60", "20"), ("20", "20")])
+
+    def bleeds(self):
+        return [(p.bleed_on, p.bleed_mm, p.overlap_mm) for p in self.w.profiles.values()]
+
+    def test_bleed_for_all_and_one_undo(self):
+        self.open([("20", "20"), ("30", "30"), ("40", "25")], bleed_mm="2", overlap_mm="4")
+        w = self.w
+
+        def off(d):
+            self.assertEqual((d.bleed_edit.text(), d.overlap_edit.text()), ("2", "4"))
+            self.assertTrue(d.switch.button(1).isChecked())
+            self.assertFalse(d.apply.isEnabled())
+            d.switch.button(0).click()
+            self.assertFalse(d.bleed_edit.isEnabled())
+            self.assertEqual(d.items[self.keys[0]].text(3), "2 / 4 mm → Off")
+            d.apply.click()
+        self.run_batch(off)
+        self.assertEqual(self.bleeds(), [(False, "2", "4")] * 3)
+        self.assertFalse(w.bleed_switch.isChecked())
+        self.assertEqual([b.bleed for b in w.canvas.scene.boards.values()], [0, 0, 0])
+
+        def on(d):
+            d.switch.button(1).click()
+            d.bleed_edit.setText("3")
+            d.overlap_edit.setText("")
+            d.apply.click()
+        self.run_batch(on)
+        self.assertEqual(self.bleeds(), [(True, "3", "")] * 3)
+        self.assertEqual(self.sizes(), [("20", "20"), ("30", "30"), ("40", "25")])
+        self.assertEqual([b.bleed for b in w.canvas.scene.boards.values()], [3, 3, 3])
+        w.undo.click()
+        self.assertEqual(self.bleeds(), [(False, "2", "4")] * 3)
+        w.undo.click()
+        self.assertEqual(self.bleeds(), [(True, "2", "4")] * 3)
+
+    def test_mixed_bleed_stays_until_chosen(self):
+        a, b = self.open([("20", "20")] * 2)
+        self.w.profiles[a].bleed_mm, self.w.profiles[b].bleed_on = "5", False
+        before = self.bleeds()
+
+        def act(d):
+            self.assertEqual((d.bleed_edit.text(), d.bleed_edit.placeholderText()), ("", "Mixed"))
+            self.assertEqual(d.switch.checkedId(), -1)
+            d.width_edit.setText("60")
+            d.apply.click()
+        self.run_batch(act)
+        self.assertEqual(self.bleeds(), before)
+
+        def wrong(d):
+            for text in ("-1", "x", "inf"):
+                QTest.keyClicks(d.bleed_edit, text)
+                self.assertFalse(d.apply.isEnabled(), text)
+                d.bleed_edit.clear()
+            self.assertEqual(d.plans[a].bleed, {})  # empty again, so each keeps its own
+            QTest.keyClicks(d.bleed_edit, "7")
+            d.apply.click()
+        self.run_batch(wrong)
+        self.assertEqual([v[:2] for v in self.bleeds()], [(True, "7"), (False, "7")])
 
     def test_moved_artboards_do_not_end_up_on_each_other(self):
         self.open([("20", "20")] * 3)
