@@ -141,6 +141,7 @@ def stylesheet(c):
         background: {field}; border: 1px solid {border}; border-radius: 6px;
         padding: 0px 9px; selection-background-color: {selected}; selection-color: {text};
     }}
+    QLineEdit:disabled {{ color: {sub}; }}
     QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {accent}; }}
     QLineEdit#destination {{ border: none; padding: 0; font-weight: 600; background: transparent; }}
     QLineEdit#destination:focus {{ background: {field}; border-bottom: 1px solid {accent}; border-radius: 0; }}

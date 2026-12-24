@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Batch size** sets one finished size for the selected artboards, or for all of them when fewer than two are selected. Leave the width or the height empty to keep the shape of each artwork.
 - It names the artboards whose size differs from most others, and shows how much each one would stretch before anything changes.
+- The same window switches bleed and overlap on or off and sets their values. Off keeps the values of each artboard. Where artboards differ, each keeps its own until you choose.
 - One **Ctrl+Z** takes back the whole batch. Artboards edited since then keep those edits.
 
 ### Delete key

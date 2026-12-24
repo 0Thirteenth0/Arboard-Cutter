@@ -259,7 +259,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
             "Shift-click to add an artboard. Shift-drag a box to add to the selection, also from artwork. "
             "Ctrl-click toggles one artboard. Ctrl+A selects all artboards after imports finish. "
             "The bottom format picker changes all selected artboards. Mixed formats keeps each choice. "
-            "Batch size sets one finished size for the selected artboards, or for all of them. "
+            "Batch size sets one finished size, bleed and overlap for the selected artboards, or for all of them. "
             "Right-click artwork to crop it. The original file stays whole, and the crop can be changed or removed. "
             "Drag an artboard's name or artwork to move it, and with it all that are selected. Esc cancels a drag. Double-click to focus. "
             "Drag the settings header to move it or double-click it to restore automatic placement. "
@@ -315,7 +315,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         self.next = self.button("", "Next page", lambda: self.change_page(1), "next")
         self.navigation = row(self.previous, self.page_label, self.next, spacing=2)
         self.navigation.hide()
-        self.size_button = self.button(" Batch size", "Set one size for the selected artboards, or for all of them",
+        self.size_button = self.button(" Batch size", "Set size, bleed and overlap for the selected artboards, or for all of them",
                                        self.batch_size, "resize")
         self.size_button.hide()
         self.crop_button = self.button(" Crop", "Crop this artwork   Shift+C", self.crop_artboard, "crop")
