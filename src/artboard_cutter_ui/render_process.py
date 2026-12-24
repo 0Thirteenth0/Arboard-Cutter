@@ -14,6 +14,7 @@ from src.artboard_cutter_core.errors import ExportCancelled, error_message
 from src.artboard_cutter_core.logging_config import get_logger
 from src.artboard_cutter_core.profiles import create_artwork_profiles
 from src.artboard_cutter_core.source_state import inspect_sources
+from src.artboard_cutter_core.white_edges import find_white_edges
 
 from .backend import load_document
 
@@ -41,10 +42,13 @@ def _dispatch(action, args, cancelled, publish):
             raise ExportCancelled("Export cancelled during preflight.")
 
     if action == "preview":
-        return load_document(*args, preview_only=True, cancelled=cancelled, with_colors=True)
+        path, page, crop = (*args, None)[:3]
+        return load_document(path, page, preview_only=True, cancelled=cancelled, crop=crop, with_colors=True)
     if action == "thumbnail":
-        path, page, edge = args
-        return load_document(path, page, preview_only=True, cancelled=cancelled, max_pixels=edge).image
+        path, page, edge, crop = (*args, None)[:4]
+        return load_document(path, page, preview_only=True, cancelled=cancelled, max_pixels=edge, crop=crop).image
+    if action == "edges":
+        return find_white_edges(*args, cancelled=cancelled)
     if action == "import":
         path, values = args
         return create_artwork_profiles(path, **values)

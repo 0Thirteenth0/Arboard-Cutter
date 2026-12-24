@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from .batch import validate_profile
+from .crop import Crop, span
 from .layout import artwork_scale, format_panel_widths, parse_widths_list
 from .profiles import ArtworkProfile
 
@@ -62,7 +63,7 @@ def plan_resize(profile: ArtworkProfile, width: float | None, height: float | No
         if now and None not in (width, height) and same_size(now, (width, height)):
             return Resize(size=now)
         return Resize(problem="LED screen and Manual sizes are fixed")
-    source = profile.original_width_mm, profile.original_height_mm
+    source = profile.artwork_size_mm
     try:
         bleed = profile.active_bleed_mm
         if width is None or height is None:
@@ -92,3 +93,22 @@ def plan_resize(profile: ArtworkProfile, width: float | None, height: float | No
         return Resize(problem="Check its settings" if "could not convert" in text else text)
     return Resize(panels, tall, (width, height), stretch,
                   now is None or any(abs(a - b) > 0.0005 for a, b in zip(now, (width, height), strict=True)))
+
+
+def cropped_size(profile: ArtworkProfile, crop: Crop | None) -> tuple[str, str]:
+    """(panel widths, height) that print the kept part as large as it is now. Panels keep their share."""
+    if profile.cuts:
+        raise ValueError("LED screen and Manual layouts have fixed pieces. Switch to Vertical before cropping.")
+    now = validate_profile(profile, preview=True)
+    (across, down), (was_across, was_down) = span(crop), span(profile.crop)
+    total = sum(now.widths_mm)
+    # The artwork covers the bleed too.
+    width = round((total + 2 * now.bleed_mm) * across / was_across - 2 * now.bleed_mm, 6)
+    height = round((now.height_mm + 2 * now.bleed_mm) * down / was_down - 2 * now.bleed_mm, 6)
+    if min(width, height) <= 0:
+        raise ValueError("Keep more of the artwork. This is smaller than its bleed.")
+    widths = [w / total * width for w in now.widths_mm]
+    widths[-1] = width - sum(widths[:-1])
+    panels, tall = format_panel_widths(widths), str(height).removesuffix(".0")
+    validate_profile(replace(profile, crop=crop, panel_widths=panels, height_mm=tall), preview=True)
+    return panels, tall

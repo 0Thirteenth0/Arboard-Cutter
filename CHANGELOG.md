@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Crop
+
+- **Crop** prints only a part of the artwork, like a clipping mask in Illustrator. Right-click an artboard or a row of the file list, press **Shift+C**, or use the button above the canvas. The original file stays whole, and the crop can be changed or removed later.
+- Lossless PDF exports keep vectors as vectors, and pictures keep their own pixels.
+- **Cut white edges** sets the frame to where the artwork starts. The print scale stays the same, so the finished size gets smaller.
+- Jobs with a crop need this version or a later one to open.
+
 ### Dragging on the canvas
 
 - A drag from empty canvas selects every artboard the box touches. **Shift** adds them to the selection. Hold **Space** or press the wheel to move the view.

@@ -206,7 +206,8 @@ class ArtworkTree(QTreeWidget):
             status = "Source missing" if p.validation_state == "missing" else p.output_status
             item.setText(3, "Count pending" if p.pending_panel_count is not None else status)
             page = f"Page {p.source_page_index + 1} / {p.source_page_count}"
-            item.setToolTip(0, f"{p.file_path}\n{page}\n{item.text(1)} → {item.text(2)}")
+            cropped = "\nCropped" if p.crop else ""
+            item.setToolTip(0, f"{p.file_path}\n{page}\n{item.text(1)} → {item.text(2)}{cropped}")
             for col in (1, 2, 3):
                 item.setToolTip(col, item.text(col))
 

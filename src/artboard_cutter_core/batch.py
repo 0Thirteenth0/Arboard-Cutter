@@ -11,6 +11,7 @@ from pathlib import Path
 from time import monotonic
 
 from .color_management import read_output_profile
+from .crop import check_crop
 from .cuts import build_layout
 from .errors import ExportCancelled, error_message
 from .export import ExportOptions, process_file
@@ -74,6 +75,7 @@ def validate_profile(profile: ArtworkProfile, *, preview=False) -> ProfileExport
         raise ValueError("Choose a valid output ICC profile, or set ICC Handling to Off.")
     return ProfileExportValues(
         cuts=profile.cuts,
+        crop=check_crop(profile.crop),
         bleed_mm=values.bleed_mm,
         widths_mm=values.widths_mm,
         height_mm=values.height_mm,
@@ -101,7 +103,7 @@ def freeze_job(key: str, profile: ArtworkProfile) -> PendingExportJob:
 def export_options(job: PendingExportJob, directory: Path, plan=None, cancelled=None) -> ExportOptions:
     v = job.values
     return ExportOptions(
-        cuts=v.cuts,
+        cuts=v.cuts, crop=v.crop,
         output_name=job.output_name, page_index=job.page_index, output_root=directory,
         widths_mm=list(v.widths_mm), height_mm=v.height_mm, bleed_mm=v.bleed_mm,
         overlap_mm=v.overlap_mm, overlap_mode=v.overlap_mode, overlap_marks=v.overlap_marks,

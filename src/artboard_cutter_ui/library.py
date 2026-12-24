@@ -532,16 +532,17 @@ class ArtworkActions:
         key, self.next_preview = self.next_preview, None
         p = self.profiles[key]
         cancel = self.current_preview = Event()
-        path, index = Path(p.file_path), p.source_page_index
+        path, index, crop = Path(p.file_path), p.source_page_index, p.crop
         cached = self.canvas.cache.lookup(key)
 
         def read():
             if cached and source_stamp(path) == cached[1].revision:
                 return cached
             if large_source(path):
-                doc = self.workers.renderer.call("preview", path, index, cancelled=cancel.is_set)
+                doc = self.workers.renderer.call("preview", path, index, crop, cancelled=cancel.is_set)
             else:
-                doc = load_document(path, index, preview_only=True, cancelled=cancel.is_set, with_colors=True)
+                doc = load_document(path, index, preview_only=True, cancelled=cancel.is_set, crop=crop,
+                                    with_colors=True)
             if cancel.is_set():
                 return None
             source = doc.profile

@@ -55,7 +55,7 @@ from .controls import (
 )
 from .pieces import PieceInspector
 
-EDIT_FIELDS = ("cuts", "panel_widths", "height_mm", "pending_panel_count", "raster_export_format",
+EDIT_FIELDS = ("crop", "cuts", "panel_widths", "height_mm", "pending_panel_count", "raster_export_format",
                "preserve_vectors", "vector_fit_mode", *EXPORT_PRESET_FIELDS)
 
 
@@ -596,12 +596,13 @@ class Editor:
             extra = "   ·   Including bleed" if options.bleed_mm else ""
             if p.original_width_mm and p.original_height_mm:
                 sx, sy, stretch = artwork_scale(options.widths_mm, options.height_mm, options.bleed_mm,
-                                                p.original_width_mm, p.original_height_mm)
+                                                *p.artwork_size_mm)
                 extra += f"   ·   X {sx:.1%}   Y {sy:.1%}" if stretch else f"   ·   Scale {sx:.1%}"
                 if stretch and not warning:
                     warning = f"Artwork will stretch   ·   X {sx:.1%}   Y {sy:.1%}"
             finished = f"{format_panel_label(sum(options.widths_mm))} × {format_panel_label(options.height_mm)} mm"
-            self.dimensions.set_value(f"{finished} finished", finished, tooltip=detail + extra)
+            cropped = "   ·   Cropped" if p.crop else ""
+            self.dimensions.set_value(f"{finished} finished{cropped}", finished, tooltip=detail + extra)
             self._valid = True
             self._feedback = warning
             if p.pending_panel_count is not None:
@@ -671,8 +672,11 @@ class Editor:
             target.append(state.committed)
             state.committed = source.pop()
             self.invalid_totals.pop(self.active, None)
+            crop = self.profile.crop
             for name, value in state.committed.items():
                 setattr(self.profile, name, value)
+            if crop != self.profile.crop:
+                self.show_crop()
             self._sync(edited=True)
             self._batch_step(direction, state.committed)
 

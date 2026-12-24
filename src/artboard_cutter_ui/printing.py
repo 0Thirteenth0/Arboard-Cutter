@@ -175,7 +175,7 @@ class PrintActions:
                     changed.append(f"{p.file_name}  ({p.original_size_label()})")
                 v = job.values
                 x, y, distorted = artwork_scale(v.widths_mm, v.height_mm, v.bleed_mm,
-                                                 p.original_width_mm, p.original_height_mm)
+                                                 *p.artwork_size_mm)
                 if distorted:
                     stretch.append(f"{job.output_name}   X {x:.1%} / Y {y:.1%}")
             self.schedule_recovery()

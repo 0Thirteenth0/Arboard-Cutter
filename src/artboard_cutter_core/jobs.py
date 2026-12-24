@@ -9,6 +9,7 @@ from dataclasses import asdict, fields
 from pathlib import Path
 
 from .color_management import ICC_MODES, RENDERING_INTENTS, normalize_icc_mode
+from .crop import check_crop
 from .cuts import Cuts
 from .layout import panel_width_tokens
 from .modes import is_pdf_preserve_mode
@@ -87,14 +88,15 @@ def save_job(
     sources.update(map(Path, pending_sources))
     protect_sources([plan], sources)
     # A v1 reader would discard the marks or silently print the previous
-    # widths while a panel count is still awaiting Set.
-    needs_v2 = any(p.overlap_marks or p.pending_panel_count is not None for p in profiles)
-    if any(not p.bleed_on for p in profiles):
-        version = JOB_FILE_VERSION  # an earlier reader would print the bleed that is switched off
+    # widths while a panel count is still awaiting Set. Older programs would
+    # also print artwork that was cropped away, or a bleed that is switched off.
+    version = LEGACY_JOB_FILE_VERSION
+    if any(p.crop or not p.bleed_on for p in profiles):
+        version = JOB_FILE_VERSION
     elif any(p.cuts for p in profiles):
         version = CUTS_JOB_VERSION
-    else:
-        version = MARKS_JOB_VERSION if needs_v2 else LEGACY_JOB_FILE_VERSION
+    elif any(p.overlap_marks or p.pending_panel_count is not None for p in profiles):
+        version = MARKS_JOB_VERSION
     payload = {
         "version": version,
         "profiles": [asdict(profile) for profile in profiles],
@@ -215,6 +217,7 @@ def _load_profiles(payload: dict) -> list[ArtworkProfile]:
                 if payload["version"] < CUTS_JOB_VERSION:
                     raise ValueError("Two-dimensional cuts require a version 3 job.")
                 values["cuts"] = Cuts.from_job(values["cuts"])
+            values["crop"] = check_crop(values.get("crop"))
             profile = ArtworkProfile(**values)
             for field_name in _PROFILE_STRING_FIELDS:
                 if not isinstance(getattr(profile, field_name), str):
