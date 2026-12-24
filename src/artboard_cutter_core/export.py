@@ -19,6 +19,7 @@ from .overlap_marks import (
     parse_mark_opacity,
 )
 from .pdf_io import open_pdf_robust
+from .plain_tiles import join_plain_tiles
 from .profiles import validate_output_name
 from .raster_export import export_artboards_streaming_from_src
 from .source_state import check_source, source_revision
@@ -133,6 +134,8 @@ def _process_file_locked(file_path: Path, options: ExportOptions, log_cb=None) -
             )
         if options.cancel_check and options.cancel_check():
             raise ExportCancelled("Export cancelled.")
+        if src is not None and not values.preserve_vectors:
+            join_plain_tiles(src)
         native_image = native_image or (
             values.preserve_vectors and getattr(src, "supports_lossless_raster_pdf", False)
         )

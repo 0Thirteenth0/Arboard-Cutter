@@ -20,6 +20,7 @@ from src.artboard_cutter_core.lossless_png import inspect_lossless_png
 from src.artboard_cutter_core.lossless_tiff_pdf import inspect_lossless_tiff
 from src.artboard_cutter_core.output_io import OutputPlan, build_output_paths
 from src.artboard_cutter_core.pdf_io import checked_png_page, open_pdf_robust
+from src.artboard_cutter_core.plain_tiles import join_plain_tiles
 from src.artboard_cutter_core.preflight import estimate_export_job
 from src.artboard_cutter_core.profiles import (
     ArtworkProfile,
@@ -93,6 +94,7 @@ def load_document(path: Path, page: int = 0, *, preview_only=False, cancelled=No
             raise ValueError(f"Choose a page between 1 and {doc.page_count}.")
         info = SourcePage.from_page(revision, doc.load_page(page), doc.page_count)
         if doc.is_pdf:
+            join_plain_tiles(doc)
             crop_pdf_page(doc, page, crop)
         with (
             printable_page(doc, page) as (prepared, index),
