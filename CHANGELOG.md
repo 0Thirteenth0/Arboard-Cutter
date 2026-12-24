@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - Illustrator can store a plain color as small squares, edge to edge. They no longer show as a grid of thin light lines in the preview, TIFF, JPEG and picture PDF exports. Lossless PDF never had the lines and keeps the client's pattern.
 
+### Settings for all selected artboards
+
+- While several artboards are selected, the floating settings change the width, height, bleed and overlap of all of them. **Varies** in a box means that they differ. One **Ctrl+Z** takes a change back everywhere.
+
 ### Crop
 
 - **Crop** prints only a part of the artwork, like a clipping mask in Illustrator. Right-click an artboard or a row of the file list, press **Shift+C**, or use the button above the canvas. The original file stays whole, and the crop can be changed or removed later.

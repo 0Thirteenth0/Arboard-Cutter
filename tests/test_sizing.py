@@ -81,7 +81,7 @@ class PlanTests(unittest.TestCase):
         self.assertIsNone(usual_size([]))
 
 
-class BatchSizeTests(DesktopCase):
+class SizingBase(DesktopCase):
     def setUp(self):
         super().setUp()
         self.w.resize(1300, 865)
@@ -94,6 +94,8 @@ class BatchSizeTests(DesktopCase):
     def sizes(self):
         return [(p.panel_widths, p.height_mm) for p in self.w.profiles.values()]
 
+
+class BatchSizeTests(SizingBase):
     def run_batch(self, act):
         """Press the button, let act() use the window, and return what it returned."""
         seen = []
@@ -266,7 +268,7 @@ class BatchSizeTests(DesktopCase):
 
         def wrong(d):
             d.switch.click()
-            self.assertEqual((d.bleed_edit.text(), d.bleed_edit.placeholderText()), ("", "Mixed"))
+            self.assertEqual((d.bleed_edit.text(), d.bleed_edit.placeholderText()), ("", "Varies"))
             for text in ("-1", "x", "inf"):
                 QTest.keyClicks(d.bleed_edit, text)
                 self.assertFalse(d.apply.isEnabled(), text)
@@ -296,3 +298,124 @@ class BatchSizeTests(DesktopCase):
         self.w.pending.clear()
         self.w._enable()
         self.assertTrue(self.w.size_button.isEnabled())
+
+
+class SelectionSettingsTests(SizingBase):
+    """The floating settings while several artboards are selected."""
+
+    def select(self, *keys):
+        self.w.pick_boards(set(keys))
+        self.wait()
+        return self.w.selection_settings
+
+    def type(self, field, text):
+        field.setFocus()
+        field.selectAll()
+        QTest.keyClicks(field, text)
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self.wait()
+
+    def test_one_side_for_all_and_one_undo(self):
+        a, b, c = self.open([("20", "20"), ("30 30", "20"), ("40", "25")], bleed_on=False)
+        s = self.select(a, b)
+        w = self.w
+        self.assertTrue(s.isVisible())
+        self.assertFalse(w.inspector.isVisible())
+        width, height = s.fields["width"], s.fields["height"]
+        self.assertEqual((width.text(), width.placeholderText()), ("", "Varies"))
+        self.assertEqual(height.text(), "20")
+        self.type(width, "50")
+        self.assertEqual(self.sizes(), [("50", "20"), ("25 25", "20"), ("40", "25")])
+        self.assertEqual((width.text(), width.placeholderText()), ("50", ""))
+        self.assertIn("Stretches 2 of 2", s.stretch.text())
+        QTest.keyClick(width, Qt.Key.Key_Z, CONTROL)  # still in the box, but nothing is being typed
+        self.assertEqual(self.sizes(), [("20", "20"), ("30 30", "20"), ("40", "25")])
+        self.assertEqual((width.text(), width.placeholderText()), ("", "Varies"))
+        s = self.select(a, b, c)
+        self.assertEqual(height.placeholderText(), "Varies")
+        self.assertEqual(s.handle.full_text.split()[-3:], ["3", "artboards", "selected"])
+
+    def test_leaving_a_box_applies_it_and_wrong_or_empty_does_not(self):
+        a, b = self.open([("20", "20"), ("30", "20")])
+        s = self.select(a, b)
+        before = self.sizes()
+        for text in ("x", "0", "-5", "inf"):
+            self.type(s.fields["height"], text)
+            self.assertEqual((self.sizes(), s.fields["height"].text()), (before, "20"), text)
+        s.fields["height"].setFocus()
+        s.fields["height"].clear()
+        s.fields["width"].setFocus()
+        self.w.canvas.setFocus()
+        self.assertEqual((self.sizes(), s.fields["height"].text()), (before, "20"))
+        self.assertFalse(self.w.undo.isEnabled())
+        s.fields["height"].setFocus()
+        s.fields["height"].setText("33")
+        self.w.canvas.setFocus()
+        self.assertEqual(self.sizes(), [("20", "33"), ("30", "33")])
+
+    def test_bleed_and_overlap(self):
+        a, b, c = self.open([("20", "20")] * 3, bleed_mm="2", overlap_mm="4")
+        w, p = self.w, self.w.profiles
+        p[b].bleed_mm, p[b].overlap_mm, p[c].bleed_on = "5", "", False
+        s = self.select(a, b)
+        self.assertTrue(s.switch.isChecked())
+        self.assertEqual([s.fields[n].placeholderText() for n in ("bleed_mm", "overlap_mm")], ["Varies"] * 2)
+        self.type(s.fields["bleed_mm"], "3")
+        self.assertEqual([v.bleed_mm for v in p.values()], ["3", "3", "2"])
+        self.assertEqual([v.overlap_mm for v in p.values()], ["4", "", "4"])
+        self.type(s.fields["overlap_mm"], "7")
+        self.assertEqual([v.overlap_mm for v in p.values()], ["7", "7", "4"])
+        s.methods.buttons()[1].click()
+        self.assertEqual([v.overlap_mode for v in p.values()], ["Left", "Left", "Shared"])
+        s = self.select(a, b, c)
+        self.assertEqual((s.switch.offset, s.switch.isChecked()), (0.5, False))
+        self.assertIn("On for 2 of 3", s.bleed_note.text())
+        self.assertTrue(s.allowance.isHidden())
+        self.assertIsNone(s.methods.checkedButton())
+        s.switch.click()
+        self.assertEqual([v.bleed_on for v in p.values()], [True] * 3)
+        self.assertFalse(s.allowance.isHidden())
+        s.switch.click()
+        self.assertEqual([(v.bleed_on, v.bleed_mm) for v in p.values()], [(False, "3"), (False, "3"), (False, "2")])
+        self.assertTrue(s.allowance.isHidden())
+        self.assertEqual([board.bleed for board in w.canvas.scene.boards.values()], [0] * 3)
+        w.undo.click()
+        w.undo.click()
+        self.assertEqual([v.bleed_on for v in p.values()], [True, True, False])
+        self.assertEqual(s.switch.offset, 0.5)
+
+    def test_fixed_layout_is_named_and_stays(self):
+        a, b = self.open([("20", "20")] * 2)
+        self.w.profiles[b].cuts = LED
+        s = self.select(a, b)
+        self.type(s.fields["width"], "60")
+        self.assertEqual(self.sizes(), [("60", "20"), ("20", "20")])
+        self.assertIn("Changed 1 artboard, but not 1 artboard. LED screen", self.w.status.toolTip())
+
+    def test_close_and_reopen(self):
+        a, b, c = self.open([("20", "20")] * 3)
+        w = self.w
+        s = self.select(a, b)
+        self.assertTrue(w.toggle_inspector.isChecked())
+        s.dismiss.click()
+        self.assertFalse(s.isVisible() or w.toggle_inspector.isChecked())
+        self.assertFalse(self.select(a, b, c).isVisible())
+        w.toggle_inspector.click()
+        self.assertTrue(s.isVisible())
+        self.assertFalse(w.inspector.isVisible())
+        self.select(a)
+        self.assertEqual((s.isVisible(), w.inspector.isVisible()), (False, True))
+        self.assertTrue(self.select(b, c).isVisible())
+        w._focus_mode()
+        self.assertFalse(s.isVisible())
+        w._focus_mode()
+        self.assertTrue(s.isVisible())
+        w.select_artboard(False)
+        self.assertFalse(s.isVisible())
+
+    def test_typed_size_is_used_by_an_export(self):
+        a, b = self.open([("20", "20")] * 2)
+        s = self.select(a, b)
+        s.fields["width"].setText("44")
+        self.assertTrue(self.w.drafts_ready({a, b}, counts=True))
+        self.assertEqual(self.sizes(), [("44", "20")] * 2)
