@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Plain colors stored as a pattern
+
+- Illustrator can store a plain color as small squares, edge to edge. They no longer show as a grid of thin light lines in the preview, TIFF, JPEG and picture PDF exports. Lossless PDF never had the lines and keeps the client's pattern.
+
 ### Settings for all selected artboards
 
 - While several artboards are selected, the floating settings change the width, height, bleed and overlap of all of them. **Varies** in a box means that they differ. One **Ctrl+Z** takes a change back everywhere.
