@@ -55,12 +55,11 @@ class FloatingInspector(QFrame):
         self.canvas = studio.canvas
         self.contents = contents
         self.studio = studio
-        self.position = None
         self.handle = Handle(self)
         self.fold = studio.button("", "Collapse settings", self.toggle)
         self.focus_button = studio.button("", "Fit selected artwork",
                                           lambda: self.canvas.focus_artboard(animate=True), "fit")
-        self.dismiss = studio.button("", "Hide inspector   Ctrl+I", lambda: studio.show_inspector(False), "close")
+        self.dismiss = studio.button("", "Hide inspector   Ctrl+I", self.leave, "close")
         for button in (self.focus_button, self.fold, self.dismiss):
             button.setFixedSize(26, 26)
             button.setIconSize(QSize(15, 15))
@@ -76,6 +75,24 @@ class FloatingInspector(QFrame):
         layout.addWidget(contents, 1)
         self.canvas.installEventFilter(self)
         self.hide()
+
+    @property
+    def position(self):
+        """Where the user put the settings. One place for one artboard and for several."""
+        return self.studio.settings_position
+
+    @position.setter
+    def position(self, point):
+        self.studio.settings_position = point
+
+    def leave(self):
+        self.studio.show_inspector(False)
+
+    def tall(self):
+        return 396
+
+    def _room(self):
+        return min(max(1, self.canvas.height()-12), 40 if self.contents.isHidden() else self.tall())
 
     def set_title(self, name):
         self.handle.set_value("⠿  " + name, tooltip=f"{name}   ·   Drag to move, double-click to reset")
@@ -106,7 +123,7 @@ class FloatingInspector(QFrame):
 
     def place(self, keep=False):
         w, h = self.canvas.width(), self.canvas.height()
-        self.setFixedSize(min(298, max(1, w-12)), min(max(1, h-12), 40 if self.contents.isHidden() else 396))
+        self.setFixedSize(min(298, max(1, w-12)), self._room())
         if self.position is not None or keep:
             self.move(self.clamp(self.position if self.position is not None else self.pos()))
             return
@@ -121,7 +138,7 @@ class FloatingInspector(QFrame):
             for key, box in boxes.items():
                 hit = area.intersected(box.toAlignedRect().adjusted(-6, -24, 6, 6))
                 if not hit.isEmpty():
-                    score += hit.width()*hit.height() * (50 if key == scene.active else 1)
+                    score += hit.width()*hit.height() * (50 if key == scene.active or key in self.canvas.selected_boards else 1)
             return score
 
         self.move(self.clamp(min(corners, key=overlap)))

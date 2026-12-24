@@ -49,6 +49,7 @@ class Allowance:
     on: bool | None = None
     bleed_mm: str | None = None
     overlap_mm: str | None = None
+    overlap_mode: str | None = None  # Shared or Left
 
     def changes(self, profile: ArtworkProfile) -> dict:
         """The fields of an artboard that get another value."""
@@ -59,7 +60,13 @@ class Allowance:
             value = getattr(self, name)
             if value is not None and not _same_number(value, getattr(profile, name)):
                 fields[name] = value
+        if self.overlap_mode is not None and _left(self.overlap_mode) != _left(profile.overlap_mode):
+            fields["overlap_mode"] = self.overlap_mode
         return fields
+
+
+def _left(mode: str) -> bool:
+    return mode.strip().lower().startswith("left")
 
 
 def _same_number(one: str, other: str) -> bool:

@@ -15,6 +15,7 @@ from src.artboard_cutter_core.sizing import Allowance, finished_size, plan_resiz
 from .boards import overlapping
 from .controls import Field, Switch, above, label, line, row
 from .editor import History, measurements
+from .selection import VARIES, common
 
 CHECKED, CLEAR = Qt.CheckState.Checked, Qt.CheckState.Unchecked
 KEY = Qt.ItemDataRole.UserRole
@@ -37,12 +38,6 @@ def bleed_text(profile):
     except ValueError:
         return "Check"
     return " / ".join(map(format_panel_label, sizes)) + " mm"
-
-
-def common(values):
-    """The one value that all of them have, or None."""
-    values = set(values)
-    return values.pop() if len(values) == 1 else None
 
 
 class SizeDialog(QDialog):
@@ -75,7 +70,7 @@ class SizeDialog(QDialog):
             value = common(getattr(p, name).strip() for p in profiles)
             if value is None:
                 self.mixed.add(edit)
-                edit.setPlaceholderText("Mixed")
+                edit.setPlaceholderText(VARIES)
             else:
                 edit.setText(value)
                 edit.setPlaceholderText("Auto" if edit is self.overlap_edit else "")
@@ -177,7 +172,7 @@ class SizeDialog(QDialog):
             None: "Some artboards have bleed and overlap on and some off. They stay so until you use the switch.",
             False: "Bleed and overlap are off. Each artboard remembers its values.",
             True: "An empty overlap is twice the bleed.",
-        }[self.bleed_on] + (" Mixed values stay as they are until you type one." if self.mixed and self.bleed_on else ""))
+        }[self.bleed_on] + (" Values that vary stay as they are until you type one." if self.mixed and self.bleed_on else ""))
         wanted = self._wanted()
         colors = self.studio.colors
         with QSignalBlocker(self.tree):
@@ -228,6 +223,27 @@ class SizeActions:
         dialog.deleteLater()
         if accepted and plans and not self.busy:
             self.resize_artboards({k: plan for k, plan in plans.items() if k in self.profiles})
+
+    def change_selected(self, keys, *, width=None, height=None, allowance=Allowance()):
+        """Set what is given on all of these artboards. A side that is not given stays as it is."""
+        if self.busy or self.pending or not self.piece_editor.apply_fields():
+            return
+        self._commit()
+        plans, refused = {}, []
+        for key in keys:
+            now, sides = finished_size(self.profiles[key]), (width, height)
+            if now and sides != (None, None):
+                sides = [new if new is not None else old for new, old in zip(sides, now, strict=True)]
+            plan = plan_resize(self.profiles[key], *sides, allowance)
+            if plan.problem:
+                refused.append(plan.problem)
+            elif plan.changed or plan.bleed:
+                plans[key] = plan
+        if plans:
+            self.resize_artboards(plans)
+        if refused:
+            changed = f"Changed {count_text(len(plans))}, but not" if plans else "Could not change"
+            self._status(f"{changed} {count_text(len(refused))}. {'. '.join(dict.fromkeys(refused))}.", True, temporary=True)
 
     def resize_artboards(self, plans):
         # The open artboard joins in even if nothing changes there, so that Ctrl+Z works right after this.
