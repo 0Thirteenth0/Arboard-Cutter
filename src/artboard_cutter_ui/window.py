@@ -31,6 +31,7 @@ from .editor import Editor
 from .floating import FloatingInspector
 from .library import ArtworkActions
 from .printing import PrintActions
+from .selection import SelectionInspector
 from .session import JobActions
 from .sizing import SizeActions
 from .style import PALETTES, icon, stylesheet
@@ -81,7 +82,9 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         self.left.layout().addWidget(self.preview_area, 1)
         self.left.layout().addWidget(line())
         self.left.layout().addWidget(self.drawer)
+        self.settings_position = None  # where the user dragged the floating settings
         self.inspector = FloatingInspector(self, self._inspector())
+        self.selection_settings = SelectionInspector(self)
         self.body = self.left
         self.footer = self._footer()
         self.progress = QProgressBar()
@@ -196,6 +199,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         self.drawer.proofs.viewport().update()
         self.mark_toggle.update()
         self.inspector.update_icon()
+        self.selection_settings.update_icon()
         self.drawer._fit()
 
     def _header(self):
@@ -259,6 +263,8 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
             "Shift-click to add an artboard. Shift-drag a box to add to the selection, also from artwork. "
             "Ctrl-click toggles one artboard. Ctrl+A selects all artboards after imports finish. "
             "The bottom format picker changes all selected artboards. Mixed formats keeps each choice. "
+            "While several are selected, the floating settings change size, bleed and overlap of all of them. "
+            "Varies means that they differ. "
             "Batch size sets one finished size, bleed and overlap for the selected artboards, or for all of them. "
             "Right-click artwork to crop it. The original file stays whole, and the crop can be changed or removed. "
             "Drag an artboard's name or artwork to move it, and with it all that are selected. Esc cancels a drag. Double-click to focus. "
@@ -425,6 +431,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         self.canvas.setFocus()
         if not self.focus_mode and self._return_inspector == self.active and self.tree.checked == {self.active}:
             self.show_inspector(True)
+        self.selection_settings.refresh()
 
     def _guides(self):
         self.canvas.guides = self.show_guides.isChecked()
@@ -437,6 +444,12 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         if self.focus_mode:
             self._focus_mode()
             self.show_inspector(True)
+            return
+        several = self.selection_settings
+        if several.wanted:
+            several.closed = self.canvas.inspector_open or not several.isHidden()
+            self.show_inspector(False)
+            several.refresh()
             return
         self.show_inspector(not self.canvas.inspector_open)
 
@@ -474,6 +487,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
             self.inspector.hide()
             canvas.select_proof(-1)
         self.selection_hint.setVisible(not visible and self.width() >= 970)
+        self.selection_settings.refresh()
         canvas.update()
 
     def keyPressEvent(self, event):
@@ -596,6 +610,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
             self.summary.setText(detail)
             self.run.setToolTip(f"Export selected · {detail}   Ctrl+Enter" if checked else
                                 "Select an artboard or press Ctrl+A to select all")
+        self.selection_settings.refresh()
 
     def _piece_count(self):
         count = 0

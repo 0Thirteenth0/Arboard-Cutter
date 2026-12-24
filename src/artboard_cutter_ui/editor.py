@@ -623,6 +623,8 @@ class Editor:
         self._enable()
 
     def drafts_ready(self, keys=None, *, counts=False):
+        if counts and not self.selection_settings.apply_typed():
+            return False
         if (keys is None or self.active in keys) and not self.piece_editor.apply_fields():
             return False
         for key in self.profiles if keys is None else keys:
