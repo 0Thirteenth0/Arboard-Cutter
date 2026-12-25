@@ -9,6 +9,7 @@ from PIL import Image, ImageCms
 
 from src.artboard_cutter_core.export import process_file
 from src.artboard_cutter_core.source_state import inspect_sources
+from tests.file_holders import delete
 from tests.qt_case import DesktopCase
 
 
@@ -147,7 +148,7 @@ class PrintTests(DesktopCase):
         second = self.png("Later")
         a, b = self.queue(self.row(), self.row(second))
         content = second.read_bytes()
-        second.unlink()
+        delete(second)
         w.export()
         self.wait()
         self.assertFalse(self.messages)
@@ -175,8 +176,8 @@ class PrintTests(DesktopCase):
         self.assertIn("1 artboard had a changed file and used the new one", w.status.toolTip())
         with fitz.open(self.out / "B_1.pdf") as doc:
             self.assertEqual(doc[0].get_pixmap().pixel(5, 5), (10, 200, 30))
-        self.source.unlink()
-        path.unlink()
+        delete(self.source)
+        delete(path)
         w.set_directory(self.root / "nothing")
         w.export()
         self.wait()

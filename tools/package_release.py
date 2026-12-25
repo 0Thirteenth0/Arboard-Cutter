@@ -35,7 +35,7 @@ def source_inputs(root: Path) -> list[str]:
         "assets/artboard_cutter.ico", "assets/artboard_cutter_icon.png", "tests/helpers.py",
         "tools/build_release.ps1", "tools/test_installer.ps1", "tools/collect_licenses.py", "tools/generate_version_metadata.py",
         "tools/generate_icon.py", "tools/package_release.py", "docs/releasing.md", "docs/testing.md",
-        "tests/tk_reference.py", "tests/tk_style.py", "tests/qt_case.py",
+        "tests/tk_reference.py", "tests/tk_style.py", "tests/qt_case.py", "tests/file_holders.py",
         "tools/benchmark_ui.py", "tools/benchmark_canvas.py", "tools/compare_outputs.py", "tools/ui_reference.py",
         "docs/screenshots/shared-canvas.png",
         "docs/examples/Harbor.pdf", "docs/qt-migration.md", "docs/screenshots/studio-qt.png",
