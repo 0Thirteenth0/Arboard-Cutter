@@ -222,7 +222,7 @@ class BigCanvas:
         self.fit_all_button = flat("Fit all", "Show everything (Ctrl+0)", self.canvas.fit_view)
 
         self.crop_quick = Quick("Crop", "Print only a part of this artwork (Shift+C)", "crop", self.crop_artboard)
-        self.size_quick = Quick("Batch size", "One size, bleed and overlap for the chosen artboards, or for all of them", "resize", self.batch_size)
+        self.size_quick = Quick("Batch size", "One size, bleed, overlap and marks for the chosen artboards, or for all of them", "resize", self.batch_size)
         self.switches = [
             Switch(name, tip, sign, old.click, old.isChecked()) for name, tip, sign, old in (
                 ("Snapping", "Artboards catch on each other and on guides (Ctrl+U). Hold Ctrl to leave it out once", "magnet-straight", self.snap_button),

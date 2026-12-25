@@ -89,7 +89,7 @@ Save the job before sharing or switching layouts. Jobs containing an LED or Manu
 | Toggle guides, inspector, file queue | Ctrl+G, Ctrl+I, Ctrl+J |
 | Remove the selected artboards or piece | Del |
 | Undo or redo a layout change or removal | Ctrl+Z, Ctrl+Y |
-| Set size, bleed and overlap for many artboards | Select them and use the floating settings, or **Batch size** above the canvas |
+| Set size, bleed, overlap and marks for many artboards | Select them and use the floating settings, or **Batch size** at the bottom of the canvas |
 | Edit the output path | Alt+D |
 | Start preflight for selected artboards | Ctrl+Enter or Ctrl+E |
 | All keys, help | ?, F1 |

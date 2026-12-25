@@ -39,7 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Settings for all selected artboards
 
-- While several artboards are selected, the floating settings change the width, height, bleed and overlap of all of them. **Varies** in a box means that they differ. One **Ctrl+Z** takes a change back everywhere.
+- While several artboards are selected, the floating settings change the width, height, bleed, overlap, overlap marks and mark opacity of all of them. **Varies** in a box means that they differ. One **Ctrl+Z** takes a change back everywhere.
 
 ### Blurry pictures
 
@@ -60,9 +60,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Batch size
 
-- **Batch size** sets one finished size for the selected artboards, or for all of them when fewer than two are selected. Leave the width or the height empty to keep the shape of each artwork.
-- It names the artboards whose size differs from most others, and shows how much each one would stretch before anything changes.
-- The same window switches bleed and overlap on or off and sets their values. Off keeps the values of each artboard. Where artboards differ, each keeps its own until you choose.
+- **Batch size** sets one finished size for the selected artboards, or for all of them when fewer than two are selected. With the chain between width and height on, each artwork keeps its shape.
+- It names the artboards whose size differs from most others, sets the usual size with one button, and shows how much each one would stretch before anything changes.
+- The same window sets bleed, overlap, overlap marks and their opacity. Off keeps the values of each artboard. **Varies** means that the artboards differ, and each keeps its own value until you set one.
 - One **Ctrl+Z** takes back the whole batch. Artboards edited since then keep those edits.
 
 ### Delete key

@@ -123,9 +123,12 @@ class BatchSizeTests(SizingBase):
         self.assertTrue(w.size_button.isVisible())
 
         def act(d):
-            self.assertEqual((d.width_edit.text(), d.height_edit.text()), ("1100", "400"))
+            self.assertEqual([(e.text(), e.placeholderText()) for e in d.fields], [("", "Varies")] * 2)
             self.assertIn("Wall4", d.odd.text())
             self.assertFalse(d.odd.isHidden())
+            self.assertFalse(d.apply.isEnabled())
+            d.use_usual.click()
+            self.assertEqual((d.width_edit.text(), d.height_edit.text()), ("1100", "400"))
             self.assertEqual(list(d.chosen()), [odd])
             self.assertIn("1 artboard", d.apply.text())
             self.assertEqual(d.items[self.keys[0]].text(2), "Same")
@@ -206,7 +209,7 @@ class BatchSizeTests(SizingBase):
             d.width_edit.setText("98")
             d.height_edit.setText("")
             self.assertTrue(d.apply.isEnabled())
-            self.assertIn("98 × 47 mm", d.items[self.keys[0]].text(2))
+            self.assertEqual([d.items[k].text(2) for k in self.keys], ["98 × 20 mm", "98 × 25 mm"])
             d.cancel.click()
         self.run_batch(act)
         self.assertEqual(self.sizes(), before)
@@ -262,31 +265,66 @@ class BatchSizeTests(SizingBase):
         w.undo.click()
         self.assertEqual(self.bleeds(), [(True, "2", "4")] * 3)
 
-    def test_mixed_bleed_stays_until_chosen(self):
-        a, b = self.open([("20", "20")] * 2)
-        self.w.profiles[a].bleed_mm, self.w.profiles[b].bleed_on = "5", False
-        before = self.bleeds()
+    def test_what_varies_stays_until_it_is_set(self):
+        a, b, c, d = self.open([("20", "20")] * 4, bleed_mm="2", overlap_mm="4", overlap_marks=True, overlap_mark_opacity="30")
+        p = self.w.profiles
+        p[b].bleed_on, p[c].bleed_mm, p[c].overlap_mark_opacity, p[d].overlap_marks = False, "5", "80", False
+
+        def marks():
+            return [(v.overlap_marks, v.overlap_mark_opacity) for v in p.values()]
+        before, marks_before = self.bleeds(), marks()
+
+        def only_width(dialog):
+            self.assertEqual((dialog.bleed_on, dialog.switch.offset, dialog.marks.offset), (None, 0.5, 0.5))
+            self.assertTrue(dialog.allowance.isHidden())
+            self.assertFalse(dialog.apply.isEnabled())
+            dialog.width_edit.setText("60")
+            dialog.apply.click()
+        self.run_batch(only_width)
+        self.assertEqual((self.sizes(), self.bleeds(), marks()), ([("60", "20")] * 4, before, marks_before))
+
+        def one_by_one(dialog):
+            dialog.switch.click()
+            self.assertEqual([(e.text(), e.placeholderText()) for e in (dialog.bleed_edit, dialog.overlap_edit)],
+                             [("", "Varies"), ("4", "Auto")])
+            self.assertTrue(dialog.opacity.isHidden())
+            self.assertEqual(list(dialog.chosen()), [b])
+            dialog.marks.click()
+            self.assertEqual((dialog.opacity_edit.text(), dialog.opacity_edit.placeholderText()), ("", "Varies"))
+            self.assertEqual(list(dialog.chosen()), [b, d])
+            for edit, texts in ((dialog.bleed_edit, ("-1", "x", "inf")), (dialog.opacity_edit, ("101", "-1", "2.5"))):
+                for text in texts:
+                    edit.setText(text)
+                    self.assertFalse(dialog.apply.isEnabled(), text)
+                edit.clear()
+            dialog.opacity_edit.setText("45")
+            self.assertEqual([dialog.items[k].text(4) for k in (a, b, c, d)], ["30% → 45%", "Off → 45%", "80% → 45%", "Off → 45%"])
+            dialog.apply.click()
+        self.run_batch(one_by_one)
+        self.assertEqual(self.bleeds(), [(True, "2", "4"), (True, "2", "4"), (True, "5", "4"), (True, "2", "4")])
+        self.assertEqual(marks(), [(True, "45")] * 4)
+        self.w.undo.click()
+        self.assertEqual((self.bleeds(), marks()), (before, marks_before))
+
+    def test_the_chain_keeps_each_shape(self):
+        a, b = self.open([("40", "20"), ("30", "20")], bleed_on=False)
+        w = self.w
+        chains = len(w.chains)
 
         def act(d):
-            self.assertEqual((d.bleed_on, d.switch.offset), (None, 0.5))
-            self.assertTrue(d.allowance.isHidden())
             d.width_edit.setText("60")
+            self.assertEqual(d.height_edit.text(), "20")
+            d.chain.click()
+            self.assertEqual((d.height_edit.text(), d.height_edit.placeholderText()), ("", "Auto"))
+            self.assertEqual([d.items[k].text(2) for k in (a, b)], ["60 × 30 mm", "60 × 40 mm"])
+            d.height_edit.setText("10")
+            self.assertEqual((d.width_edit.text(), d.width_edit.placeholderText()), ("", "Auto"))
+            self.assertEqual([d.items[k].text(2) for k in (a, b)], ["20 × 10 mm", "15 × 10 mm"])
             d.apply.click()
         self.run_batch(act)
-        self.assertEqual(self.bleeds(), before)
-
-        def wrong(d):
-            d.switch.click()
-            self.assertEqual((d.bleed_edit.text(), d.bleed_edit.placeholderText()), ("", "Varies"))
-            for text in ("-1", "x", "inf"):
-                QTest.keyClicks(d.bleed_edit, text)
-                self.assertFalse(d.apply.isEnabled(), text)
-                d.bleed_edit.clear()
-            self.assertEqual([d.plans[k].bleed for k in (a, b)], [{}, {"bleed_on": True}])  # empty again, so each keeps its own
-            QTest.keyClicks(d.bleed_edit, "7")
-            d.apply.click()
-        self.run_batch(wrong)
-        self.assertEqual([v[:2] for v in self.bleeds()], [(True, "7")] * 2)
+        self.assertEqual(self.sizes(), [("20", "10"), ("15", "10")])
+        self.assertTrue(w.keep_shape and w.chains[0].isChecked())
+        self.assertEqual(len(w.chains), chains)
 
     def test_moved_artboards_do_not_end_up_on_each_other(self):
         self.open([("20", "20")] * 3)
@@ -400,6 +438,40 @@ class SelectionSettingsTests(SizingBase):
         w.undo.click()
         self.assertEqual([v.bleed_on for v in p.values()], [True, True, False])
         self.assertEqual(s.switch.offset, 0.5)
+
+    def test_marks_and_opacity(self):
+        a, b, c = self.open([("20 20", "20")] * 3, bleed_mm="2", overlap_mm="4", overlap_mark_opacity="20")
+        w, p = self.w, self.w.profiles
+        p[b].overlap_marks, p[b].overlap_mark_opacity = True, "60"
+
+        def marks():
+            return [(v.overlap_marks, v.overlap_mark_opacity) for v in p.values()]
+        s = self.select(a, b)
+        percent = s.fields["overlap_mark_opacity"]
+        self.assertEqual((s.marks.offset, s.marks_note.text()), (0.5, "On for 1 of 2"))
+        self.assertTrue(s.opacity_row.isHidden())
+        s.marks.click()
+        self.assertEqual(marks(), [(True, "20"), (True, "60"), (False, "20")])
+        self.assertFalse(s.opacity_row.isHidden())
+        self.assertGreaterEqual(s.height(), 42 + s.form.layout().totalMinimumSize().height())
+        self.assertEqual((percent.text(), percent.placeholderText()), ("", "Varies"))
+        for text in ("101", "x", "2.5"):
+            self.type(percent, text)
+            self.assertEqual((marks()[:2], percent.text()), ([(True, "20"), (True, "60")], ""), text)
+        self.type(percent, "45")
+        self.assertEqual(marks(), [(True, "45"), (True, "45"), (False, "20")])
+        self.assertEqual((s.opacity.value(), w.percent.text()), (45, "45"))
+        s.opacity.setSliderDown(True)
+        s.opacity.setValue(70)
+        s.opacity.setValue(80)
+        self.assertEqual((percent.text(), marks()[0]), ("80", (True, "45")))
+        s.opacity.setSliderDown(False)
+        self.assertEqual(marks(), [(True, "80"), (True, "80"), (False, "20")])
+        w.undo.click()
+        self.assertEqual((marks()[:2], s.opacity.value()), ([(True, "45")] * 2, 45))
+        s.marks.click()
+        self.assertEqual(marks(), [(False, "45"), (False, "45"), (False, "20")])
+        self.assertTrue(s.opacity_row.isHidden())
 
     def test_fixed_layout_is_named_and_stays(self):
         a, b = self.open([("20", "20")] * 2)

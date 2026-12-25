@@ -287,13 +287,13 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, IssueActions, Pri
             "Shift-click to add an artboard. Shift-drag a box to add to the selection, also from artwork. "
             "Ctrl-click toggles one artboard. Ctrl+A selects all artboards after imports finish. "
             "The bottom format picker changes all selected artboards. Mixed formats keeps each choice. "
-            "While several are selected, the floating settings change size, bleed and overlap of all of them. "
+            "While several are selected, the floating settings change size, bleed, overlap and overlap marks of all of them. "
             "Varies means that they differ. "
             "The chain between width and height keeps the shape: type one side and the other follows. "
             "A blue glow around an artboard means that it is still to be exported, a green one that it was exported. "
             "Yellow is a warning and red a serious problem. "
             "The Warnings tab says what it is, and Dismiss removes what doesn't matter. "
-            "Batch size sets one finished size, bleed and overlap for the selected artboards, or for all of them. "
+            "Batch size sets one finished size, bleed, overlap and overlap marks for the selected artboards, or for all of them. "
             "Right-click artwork to crop it. The original file stays whole, and the crop can be changed or removed. "
             "Drag an artboard's name or artwork to move it, and with it all that are selected. Esc cancels a drag. Double-click to focus. "
             "Drag the settings header to move it or double-click it to restore automatic placement. "
@@ -349,7 +349,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, IssueActions, Pri
         self.next = self.button("", "Next page", lambda: self.change_page(1), "next")
         self.navigation = row(self.previous, self.page_label, self.next, spacing=2)
         self.navigation.hide()
-        self.size_button = self.button(" Batch size", "Set size, bleed and overlap for the selected artboards, or for all of them",
+        self.size_button = self.button(" Batch size", "Set size, bleed, overlap and marks for the selected artboards, or for all of them",
                                        self.batch_size, "resize")
         self.size_button.hide()
         self.crop_button = self.button(" Crop", "Crop this artwork   Shift+C", self.crop_artboard, "crop")

@@ -19,7 +19,7 @@ Artwork stays on your computer. Both builds include Python and Qt. They are **un
 
 - **Starts on every computer.** 1.7.2 could stop at start with “'Canvas' object has no attribute 'colors'”. That is fixed.
 - **More room.** The canvas fills the window, with floating tools and settings, rulers and guides.
-- **Many artboards at once.** Change size, bleed and overlap of all selected artboards, or use **Batch size**.
+- **Many artboards at once.** Change size, bleed, overlap and overlap marks of all selected artboards, or use **Batch size**.
 - **Crop** prints a part of the artwork, and vectors stay vectors.
 - **Warnings on the artboard.** A yellow or red glow shows what to look at, such as a picture that would print blurry. Exporting only asks before it replaces or deletes files.
 - **Bleed and overlap switch**, a chain that keeps proportions, and undo for deleted artboards.
