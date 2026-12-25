@@ -45,8 +45,9 @@ def _dispatch(action, args, cancelled, publish):
         path, page, crop = (*args, None)[:3]
         return load_document(path, page, preview_only=True, cancelled=cancelled, crop=crop, with_colors=True)
     if action == "thumbnail":
-        path, page, edge, crop = (*args, None)[:4]
-        return load_document(path, page, preview_only=True, cancelled=cancelled, max_pixels=edge, crop=crop).image
+        path, index, edge, crop = (*args, None)[:4]
+        page = load_document(path, index, preview_only=True, cancelled=cancelled, max_pixels=edge, crop=crop)
+        return page.image, page.pictures
     if action == "edges":
         return find_white_edges(*args, cancelled=cancelled)
     if action == "import":

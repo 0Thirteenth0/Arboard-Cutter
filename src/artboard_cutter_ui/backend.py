@@ -20,6 +20,7 @@ from src.artboard_cutter_core.lossless_png import inspect_lossless_png
 from src.artboard_cutter_core.lossless_tiff_pdf import inspect_lossless_tiff
 from src.artboard_cutter_core.output_io import OutputPlan, build_output_paths
 from src.artboard_cutter_core.pdf_io import checked_png_page, open_pdf_robust
+from src.artboard_cutter_core.picture_quality import Picture
 from src.artboard_cutter_core.plain_tiles import join_plain_tiles
 from src.artboard_cutter_core.preflight import estimate_export_job
 from src.artboard_cutter_core.profiles import (
@@ -63,6 +64,7 @@ class Document:
     image: Image.Image
     lossless_error: str = ""
     colors: ArtworkColors | None = None
+    pictures: tuple[Picture, ...] = ()
 
 
 def _native_image(path: Path, page: int):
@@ -130,7 +132,7 @@ def load_document(path: Path, page: int = 0, *, preview_only=False, cancelled=No
         profile.overlap_mm = "40"
         profile.overlap_marks = True
     profile.apply_export_mode_rules()
-    return Document(profile, image, lossless_error, colors)
+    return Document(profile, image, lossless_error, colors, info.pictures)
 
 
 def validate(profile: ArtworkProfile) -> ExportOptions:

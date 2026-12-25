@@ -42,6 +42,21 @@ def usual_size(sizes) -> tuple[float, float] | None:
     return width, height
 
 
+def in_proportion(size, bleed: float, *, width: float | None = None, height: float | None = None) -> tuple[float, float]:
+    """The finished size with one new side, and the other following so that the artwork keeps its shape.
+
+    The artwork covers the bleed too, so that is scaled along.
+    """
+    across, down = (side + 2 * bleed for side in size)
+    if width is not None:
+        height = round((width + 2 * bleed) / across * down - 2 * bleed, 6)
+    else:
+        width = round((height + 2 * bleed) / down * across - 2 * bleed, 6)
+    if not 0 < min(width, height) <= max(width, height) < float("inf"):
+        raise ValueError("Too small for its bleed")
+    return width, height
+
+
 @dataclass(frozen=True)
 class Allowance:
     """Bleed and overlap to set. None leaves what an artboard has. An empty overlap is twice its bleed."""
@@ -50,13 +65,17 @@ class Allowance:
     bleed_mm: str | None = None
     overlap_mm: str | None = None
     overlap_mode: str | None = None  # Shared or Left
+    overlap_marks: bool | None = None
+    overlap_mark_opacity: str | None = None
 
     def changes(self, profile: ArtworkProfile) -> dict:
         """The fields of an artboard that get another value."""
         fields = {}
         if self.on is not None and self.on != profile.bleed_on:
             fields["bleed_on"] = self.on
-        for name in ("bleed_mm", "overlap_mm"):
+        if self.overlap_marks is not None and self.overlap_marks != profile.overlap_marks:
+            fields["overlap_marks"] = self.overlap_marks
+        for name in ("bleed_mm", "overlap_mm", "overlap_mark_opacity"):
             value = getattr(self, name)
             if value is not None and not _same_number(value, getattr(profile, name)):
                 fields[name] = value
@@ -148,6 +167,22 @@ def plan_resize(profile: ArtworkProfile, width: float | None, height: float | No
         return Resize(problem="Check its settings" if "could not convert" in text else text)
     changed = now is None or any(abs(a - b) > 0.0005 for a, b in zip(now, (width, height), strict=True))
     return Resize(panels, tall, (width, height), stretch, changed, bleeds, note)
+
+
+def plan_change(profile: ArtworkProfile, width: float | None, height: float | None,
+                allowance: Allowance = Allowance(), *, keep_shape: bool = False) -> Resize:
+    """Set only what is given. A side left as None stays as it is, or follows the other one to keep the shape."""
+    now = finished_size(profile)
+    if now and (width is None) != (height is None):
+        if keep_shape:
+            try:
+                bleed = replace(profile, **allowance.changes(profile)).active_bleed_mm
+                width, height = in_proportion(now, bleed, width=width, height=height)
+            except ValueError as exc:
+                return Resize(problem=str(exc))
+        else:
+            width, height = (old if new is None else new for new, old in zip((width, height), now, strict=True))
+    return plan_resize(profile, width, height, allowance)
 
 
 def cropped_size(profile: ArtworkProfile, crop: Crop | None) -> tuple[str, str]:

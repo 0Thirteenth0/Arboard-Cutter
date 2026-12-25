@@ -41,6 +41,8 @@ class DesktopCase(unittest.TestCase):
         self.enterContext(patch("src.artboard_cutter_core.export.get_logger", return_value=logger))
         self.errors, self.messages, self.windows = [], [], []
         self.enterContext(patch.object(sys, "excepthook", lambda kind, error, tb: self.errors.append(error)))
+        # As on Linux: lights and breathing glows would get into pictures. Tests of what moves turn it on.
+        self.enterContext(patch("src.artboard_cutter_ui.canvas.client_animation_enabled", return_value=False))
         self.addCleanup(self._cleanup)
         self.source = self.png("Wall")
         self.out = self.root / "prints"

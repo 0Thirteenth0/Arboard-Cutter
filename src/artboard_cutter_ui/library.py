@@ -45,6 +45,8 @@ class Removal:
 
 
 class ArtworkActions:
+    artwork_folder = None  # where the file dialog starts, when a booth is open in Boothworks
+
     def setup_library(self):
         self.profiles = self.tree.profiles
         self.active = self.profile = None
@@ -104,7 +106,7 @@ class ArtworkActions:
         if self.busy:
             return
         files, _ = QFileDialog.getOpenFileNames(
-            self, "Add artwork", self.session.settings.last_input_path,
+            self, "Add artwork", str(self.artwork_folder or self.session.settings.last_input_path),
             "Artwork (*.pdf *.ai *.tif *.tiff *.jpg *.jpeg *.png);;All files (*.*)",
         )
         if files:
@@ -319,13 +321,13 @@ class ArtworkActions:
             if pieces.remove.isEnabled():
                 pieces.remove.click()
             else:
-                self._status("This is the only piece. Click the artboard's name to delete the artboard.", temporary=True)
+                self._status("This is the only piece. Click the artboard's name to delete the artboard.", True, temporary=True)
         elif self.tree.hasFocus():
             self.remove_selected()
         elif canvas.selected_boards:
             self.remove_artboards(canvas.selected_boards)
         elif self.profiles:
-            self._status("Select an artboard to delete.", temporary=True)
+            self._status("Select an artboard to delete.", True, temporary=True)
 
     def remove_selected(self):
         self.remove_artboards(self.tree.selected_keys())
@@ -448,7 +450,7 @@ class ArtworkActions:
             return
         path = Path(self.profiles[key].file_path)
         if path.suffix.lower() != ".ai":
-            self._status("Illustrator names are available for AI files.", temporary=True)
+            self._status("Illustrator names are available for AI files.", True, temporary=True)
             return
         requested = {k: self.profiles[k].file_name for k in self.tree.siblings(key)}
         self.names_pending[path] = requested
@@ -542,6 +544,7 @@ class ArtworkActions:
         self.canvas.cache.cancel()
         self.canvas.clear_image("Rendering preview…")
         self.artwork_color.setText("Reading…")
+        self.picture_row.hide()
         self.next_preview = key
         self._start_preview()
 
@@ -567,7 +570,7 @@ class ArtworkActions:
             source = doc.profile
             return preview_image(doc.image), SourcePage(
                 source.source_revision, source.original_width_mm, source.original_height_mm, source.source_page_count,
-                doc.colors)
+                doc.colors, doc.pictures)
 
         def finished(result, error):
             self.current_preview = None
@@ -575,6 +578,7 @@ class ArtworkActions:
                 if error:
                     self.canvas.cache.fail(key)
                     self.show_colors(None)
+                    self._refresh(keep_message=True)
                     self.canvas.message = "Preview unavailable · See Activity log"
                     self.canvas.update()
                     self.log(f"[WARN] Cannot render {p.file_path}: {error_message(error)}")
@@ -605,3 +609,5 @@ class ArtworkActions:
             self.tree.refresh(key)
             self.schedule_recovery()
             self._refresh()
+        else:
+            self._refresh(keep_message=True)

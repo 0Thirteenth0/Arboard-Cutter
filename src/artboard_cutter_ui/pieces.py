@@ -69,7 +69,7 @@ class PieceInspector(QFrame):
         self.artwork.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.artwork.setFixedHeight(31)
         self.lock = studio.button("", "Artwork size is fixed. Set it in Vertical mode.",
-                                  lambda: studio._status("Set the full size in Vertical mode.", temporary=True), "lock")
+                                  lambda: studio._status("Set the full size in Vertical mode.", True, temporary=True), "lock")
         self.lock.setFixedSize(24, 26)
         art = row(label("Artwork", "text"), self.lock, self.artwork, spacing=6)
         art.layout().setStretch(2, 1)
@@ -231,7 +231,7 @@ class PieceInspector(QFrame):
         self.tabs.setToolTip(
             "Drag or draw the screen on the artwork. Only the four surrounding pieces print."
             if mode == 1
-            else "Drag a piece or its edges. Draw in a gap to add a panel. Hold Alt to bypass snapping."
+            else "Drag a piece or its edges. Draw in a gap to add a panel. Hold Ctrl to leave out snapping."
         )
         if mode == 2:
             self._populate()

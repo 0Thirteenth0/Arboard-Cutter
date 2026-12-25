@@ -251,7 +251,7 @@ class CropView(QWidget):
         with QPainter(self) as p:
             p.fillRect(self.rect(), QColor(self.colors["desk"]))
             if self.image is None:
-                p.setPen(QColor("#d6dde6"))
+                p.setPen(QColor("#dcdcdc"))
                 p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.message)
                 return
             box = self.page()

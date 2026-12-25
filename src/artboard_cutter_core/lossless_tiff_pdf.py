@@ -402,7 +402,7 @@ def export_lossless_image_pdf(
     panel_layout, target_width_mm, _ = build_layout(widths_mm, height_mm, bleed_mm, overlap_mm, overlap_mode, cuts)
     target_width_pt = mm_to_pt(target_width_mm)
     target_height_pt = mm_to_pt(height_mm + 2 * bleed_mm)
-    final_paths = build_output_paths(outdir, base_name, len(panel_layout), "pdf", preserve_vectors=True)
+    final_paths = list(output_plan.final_paths) if output_plan else build_output_paths(outdir, base_name, len(panel_layout), "pdf", preserve_vectors=True)
 
     source_type = "PNG" if source_path.suffix.lower() == ".png" else "TIFF"
     with _native_image(source_path, page_index) as (layout, aspect, blocks):

@@ -180,6 +180,14 @@ class Choice(QComboBox):
             p.drawLine(x, y + 2, x + 4, y - 2)
 
 
+def studio(widget):
+    """The Artboard Cutter window around a control, also when it is a page inside Boothworks."""
+    owner = widget
+    while owner is not None and not hasattr(owner, "theme"):
+        owner = owner.parentWidget()
+    return owner or widget.window()
+
+
 class Inspector(QScrollArea):
     """Ease wheel notches, but keep touchpad scrolling and reduced motion direct."""
     def __init__(self):
@@ -194,7 +202,7 @@ class Inspector(QScrollArea):
         bar = self.verticalScrollBar()
         delta = event.angleDelta().y()
         if (event.pixelDelta().y() or not delta or delta % 120 or not client_animation_enabled()
-                or self.window().theme == "High Contrast"):
+                or studio(self).theme == "High Contrast"):
             self.motion.stop()
             return super().wheelEvent(event)
         origin = self.motion.endValue() if self.motion.state() == self.motion.State.Running else bar.value()
@@ -260,19 +268,29 @@ class Switch(QCheckBox):
     def _move(self, checked):
         self.motion.stop()
         end = float(checked)
-        if (not self.isVisible() or getattr(self.window(), "_syncing", False)
-                or self.window().theme == "High Contrast" or not client_animation_enabled()):
+        if (not self.isVisible() or getattr(studio(self), "_syncing", False)
+                or studio(self).theme == "High Contrast" or not client_animation_enabled()):
             self._offset(end)
             return
         self.motion.setStartValue(self.offset)
         self.motion.setEndValue(end)
         self.motion.start()
 
+    def show_share(self, on, count):
+        """For several at once. In the middle, some are on and some are off, and the next click turns all on."""
+        place = 1.0 if on == count else 0.5 if on else 0.0
+        with QSignalBlocker(self):
+            self.setChecked(place == 1)
+        if self.motion.state() == QVariantAnimation.State.Running and self.motion.endValue() == place:
+            return
+        self.motion.stop()
+        self._offset(place)
+
     def hitButton(self, pos):
         return self.rect().contains(pos)
 
     def paintEvent(self, event):
-        c = self.window().colors
+        c = studio(self).colors
         with QPainter(self) as p:
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             p.setPen(QPen(QColor(c["text"]), 1) if self.hasFocus() else Qt.PenStyle.NoPen)
@@ -379,7 +397,7 @@ class WidthEdit(Field):
         reduced = old.edited(old.display[:first] + old.display[end:], index=first)
         inserted = reduced.display[:first] + text + reduced.display[first:]
         if len(inserted) > self.maxLength():
-            self.window()._status("The pasted width list is too long.", True)
+            studio(self)._status("The pasted width list is too long.", True)
             return
         edited = reduced.edited(inserted, index=first)
         updated = PanelWidthText.from_saved(edited.exact)

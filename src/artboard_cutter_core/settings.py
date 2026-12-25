@@ -7,7 +7,7 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .concurrency import open_locked_file
+from .concurrency import open_locked_file, replace_file
 from .modes import normalize_export_mode
 from .overlap_marks import DEFAULT_MARK_OPACITY
 
@@ -27,6 +27,7 @@ EXPORT_PRESET_FIELDS = (
     "rendering_intent",
 )
 SWITCHES = ("bleed_on", "overlap_marks")
+FLAGS = (*SWITCHES, "keep_shape", "glow_effects")
 
 WINDOW_GEOMETRY_PATTERN = re.compile(
     r"([1-9]\d{0,5})x([1-9]\d{0,5})(?:(\+?-\d{1,6}|\+\d{1,6})(\+?-\d{1,6}|\+\d{1,6}))?"
@@ -63,7 +64,7 @@ class AppSettings:
     dpi: str = "150"
     color_mode: str = "RGB"
     export_format: str = "PDF"
-    export_mode: str = "Raster"
+    export_mode: str = "PDF Preserve"
     icc_mode: str = "Off"
     icc_profile_path: str = ""
     rendering_intent: str = "Perceptual"
@@ -75,9 +76,14 @@ class AppSettings:
     overlap_marks: bool = False
     overlap_mark_opacity: str = str(DEFAULT_MARK_OPACITY)
     bleed_on: bool = True
+    glow_effects: bool = True  # glows breathe, run around artboards and leave trails
+    keep_shape: bool = False  # typing one side of an artboard changes the other in proportion
 
 
 def default_app_data_dir() -> Path:
+    override = os.environ.get("ARTBOARD_CUTTER_DATA_DIR")
+    if override:
+        return Path(override)
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         return Path(local_app_data) / "ArtboardCutter"
@@ -114,7 +120,7 @@ def _read_settings(settings_path: Path) -> AppSettings:
     values = {k: v for k, v in data.items() if k in AppSettings.__dataclass_fields__}
     collection_fields = {"recent_files", "recent_output_dirs", "presets"}
     for key in list(values):
-        expected_type = bool if key in SWITCHES else str
+        expected_type = bool if key in FLAGS else str
         if key not in collection_fields and not isinstance(values[key], expected_type):
             values.pop(key)
     settings = AppSettings(**values)
@@ -184,7 +190,7 @@ def _write_settings(settings: AppSettings, settings_path: Path) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, settings_path)
+        replace_file(temp_path, settings_path, patience=0.3)  # the window waits for it
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)

@@ -36,11 +36,11 @@ def draw(canvas, painter, page):
     w, h = canvas.width(), canvas.height()
     y = max(24., min(h - 1., page.top() - (18 if opts.cuts else 37)))
     x = max(51., min(w - 1., page.left() - 10.))
-    font = QFont("Segoe UI")
+    font = QFont(canvas.font())
     font.setPixelSize(11)
     painter.setFont(font)
-    painter.setPen(QPen(QColor("#9ba7b7"), 1))
-    shade = QColor(27, 34, 43, 225)
+    painter.setPen(QPen(QColor("#a8a8a8"), 1))
+    shade = QColor(32, 32, 32, 225)
     if page.top() < y:
         painter.fillRect(QRectF(0, 0, w, 25), shade)
     if page.left() < x:
@@ -62,7 +62,7 @@ def draw(canvas, painter, page):
             if title and pos > 24:
                 labels.append((QRectF(0, pos - 8, x - 11, 16),
                                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, title))
-    painter.setPen(QColor("#e4ebf4"))
+    painter.setPen(QColor("#ededed"))
     for rect, alignment, value in labels:
         painter.drawText(rect, alignment, value)
     painter.restore()

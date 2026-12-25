@@ -110,13 +110,13 @@ def _follow(p, old, new, handle):
     return p
 
 
-def proposal(gesture, point, size, tolerance):
+def proposal(gesture, point, size, tolerance, guides=((), ())):
     i, handle, (sx, sy), cuts = gesture.index, gesture.handle, gesture.start, gesture.cuts
     x, y = point
     w, h = size
     others = [p for j, p in enumerate(cuts.pieces) if j != i]
-    xs = [0, w, *(v for p in others for v in (p.x, p.right))]
-    ys = [0, h, *(v for p in others for v in (p.y, p.bottom))]
+    xs = [0, w, *(v for p in others for v in (p.x, p.right)), *guides[0]]
+    ys = [0, h, *(v for p in others for v in (p.y, p.bottom)), *guides[1]]
     margin = min(1, w / 10, h / 10) if cuts.screen else 0
     if handle == "draw":
         x, y = max(margin, min(w - margin, x)), max(margin, min(h - margin, y))
@@ -160,14 +160,15 @@ def move(canvas, event):
         canvas._end_drag()
         return
     pos = _point(canvas, event.position())
-    no_snap = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+    no_snap = bool(event.modifiers() & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ControlModifier))
     if not canvas.cut_moved:
         if max(abs(a - b) for a, b in zip(pos, canvas.cut_drag.start)) * canvas.scale < 2:
             return
         canvas.cut_moved = True
     try:
         candidate = proposal(
-            canvas.cut_drag, pos, (sum(opts.widths_mm), opts.height_mm), 0 if no_snap else 7 / canvas.scale
+            canvas.cut_drag, pos, (sum(opts.widths_mm), opts.height_mm), 0 if no_snap else 8 / canvas.scale,
+            canvas.guides_on_artwork(),
         )
         if not candidate:
             return

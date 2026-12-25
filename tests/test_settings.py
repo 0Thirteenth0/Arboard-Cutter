@@ -42,6 +42,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.overlap_mm, "0")
         self.assertEqual(settings.dpi, "150")
         self.assertEqual(settings.color_mode, "RGB")
+        self.assertEqual(settings.export_mode, "PDF Preserve")  # vectors and CMYK stay as they are
         self.assertEqual(settings.theme, "Soft Blue")
 
     def test_export_params_round_trip(self):

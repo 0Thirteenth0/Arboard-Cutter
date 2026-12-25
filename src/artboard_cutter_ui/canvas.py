@@ -10,6 +10,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QLineF,
+    QMargins,
     QPointF,
     QRectF,
     Qt,
@@ -17,7 +18,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QRegion
 from PySide6.QtWidgets import QWidget
 
 from src.artboard_cutter_core.cuts import build_layout
@@ -36,6 +37,9 @@ from src.artboard_cutter_core.studio_window import client_animation_enabled
 
 from . import cut_canvas, rulers
 from .boards import BoardPress, BoardScene
+from .controls import studio
+from .effects import Effects
+from .glow import REACH, Trail
 from .workspace import Alignment, MotionLayer, Navigator, bounds
 
 
@@ -80,6 +84,7 @@ class Canvas(QWidget):
                                       "toggle one. Click empty canvas to clear.")
         self.selected_boards: frozenset[str] = frozenset()
         self.inspector_open = False
+        self.panel_names = ()  # of the artwork on show, when its wall was planned in Boothworks
         self.scene = BoardScene()
         self.cache = None
         self._board_press: BoardPress | None = None
@@ -96,10 +101,19 @@ class Canvas(QWidget):
         self.group = MotionLayer()
         self.settle = QTimer(self, singleShot=True, interval=95)
         self.settle.timeout.connect(self._rest)
+        self.effects = Effects(self)
+        self._dirty = None  # the part being painted now
+        self._everything = True  # or without what paint_desk and paint_names do, and without the glows
+        self.trail = Trail()
+        self.trail_frame = QTimer(self, singleShot=True, interval=16)  # only counts while no mouse move repaints it
+        self.trail_frame.setTimerType(Qt.TimerType.PreciseTimer)
+        self.trail_frame.timeout.connect(self._fade_trail)
         self._flight = None
         self._touch_delta = QPointF()
         self.glide = False
         self.map = Navigator()
+        self.room = QMargins()  # what floats over the edges in Boothworks. The view is fitted between it
+        self.own_rulers = True  # Boothworks draws others, along the edges
         self.guides = True
         self.show_marks = True
         self.editable = True
@@ -201,13 +215,19 @@ class Canvas(QWidget):
 
     @property
     def scale(self):
+        free = self._free()
+        width, height = free.width(), free.height()
         if self.scene.multi:
-            return self.zoom * min(max(1, self.width()-70) / self.scene.width,
-                                   max(1, self.height()-64) / self.scene.height)
-        margin = 30 if self.height() < 155 else 78 if self.height() < 320 else 106
-        gutter = 90 if self.width() < 620 else 140
-        return self.zoom * min(max(1, self.width() - gutter) / self.page_w,
-                               max(1, self.height() - margin) / self.page_h)
+            return self.zoom * min(max(1, width-70) / self.scene.width,
+                                   max(1, height-64) / self.scene.height)
+        margin = 30 if height < 155 else 78 if height < 320 else 106
+        gutter = 90 if width < 620 or not self.own_rulers else 140
+        return self.zoom * min(max(1, width - gutter) / self.page_w,
+                               max(1, height - margin) / self.page_h)
+
+    def _free(self):
+        """The part of the canvas that nothing floats over."""
+        return QRectF(self.rect().marginsRemoved(self.room))
 
     def _bound_pan(self):
         s = self.scale
@@ -228,11 +248,13 @@ class Canvas(QWidget):
         return box
 
     def _center(self):
+        free = self._free()
+        x, y = free.x() + free.width() / 2, free.y() + free.height() / 2
         if self.scene.multi:
-            return QPointF(self.width()/2, self.height()/2 + 11)
-        if self.height() < 155:
-            return QPointF(self.width() / 2, self.height() / 2 + 4)
-        return QPointF(self.width() / 2 + (12 if self.width() < 620 else 20), self.height() / 2 + 14)
+            return QPointF(x, y + 11)
+        if free.height() < 155:
+            return QPointF(x, y + 4)
+        return QPointF(x + (0 if not self.own_rulers else 12 if free.width() < 620 else 20), y + 14)
 
     def seam_x(self, index):
         return self.page_rect().left() + self.seams[index] * self.scale
@@ -324,7 +346,8 @@ class Canvas(QWidget):
             rect = bounds(self.scene.rects[k] for k in self.selected_boards if k in self.scene.rects)
             if rect.isEmpty():
                 return
-        target = min(max(1, self.width()-110)/rect.width(), max(1, self.height()-100)/rect.height())
+        free = self._free()
+        target = min(max(1, free.width()-110)/rect.width(), max(1, free.height()-100)/rect.height())
         zoom = self._limit_zoom(target * self.zoom / self.scale)
         self._travel(zoom, -rect.center() * (self.scale * zoom / self.zoom), animate)
 
@@ -344,10 +367,41 @@ class Canvas(QWidget):
         self._flight = None
         self._rest()
 
+    @property
+    def animated(self):
+        return client_animation_enabled() and getattr(studio(self), "theme", "") != "High Contrast"
+
+    @property
+    def _view_key(self):
+        return self.scale, self._center() + self.pan
+
+    def _begin_trail(self, keys):
+        self.trail.clear()
+        if self.effects.allowed:
+            scale, center = self._view_key
+            boxes = {k: self.scene.rect(k, scale, center) for k in keys}
+            self.trail.begin([(box, self.scene.glow(k)) for k, box in boxes.items()], (scale, center))
+
+    def _move_trail(self, offset):
+        self.trail.move(offset)
+        if self.trail.alive():
+            self.trail_frame.start()
+
+    def _fade_trail(self):
+        """The next frame of a trail behind artboards that stand still."""
+        area = self.trail.area().intersected(QRectF(self.rect())).toAlignedRect()
+        if self.trail.alive():
+            self.trail_frame.start()
+        elif not self._board_press:
+            self.trail.clear()
+            if not self._panning and not self.settle.isActive():
+                self._rest()
+        self.update(area)
+
     def _travel(self, zoom, pan, animate, *, wheel=False):
         self.motion.stop()
         self._flight = None
-        if not animate or not client_animation_enabled() or getattr(self.window(), "theme", "") == "High Contrast":
+        if not animate or not self.animated:
             self._view(zoom, pan)
             return
         # Give a stream of quick ticks immediate feedback, even between animation frames.
@@ -562,18 +616,24 @@ class Canvas(QWidget):
             if not press.origins:
                 keys = self.selected_boards if press.key in self.selected_boards else (press.key,)
                 press.origins = {k: rect.topLeft() for k, rect in self.scene.rects.items() if k in keys}
-                press.alignment = Alignment(self.scene.rects, press.origins)
+                press.alignment = Alignment(self.scene.rects, press.origins, *self.guide_lines())
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                self._begin_trail(press.origins)
             elif len(press.origins) < 12:
-                previous = press.alignment.damage(self, press)
-            snap = self.snap and not modifiers & Qt.KeyboardModifier.AltModifier
+                previous = self._drag_damage(press)
+            snap = self.snap and not modifiers & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ControlModifier)
             offset = press.alignment.move(delta / self.scale, self.scale, snap)
             for key, original in press.origins.items():
                 self.scene.rects[key].moveTopLeft(original + offset)
+            self._move_trail(offset * self.scale)
             if previous is None:
                 self.update()
             else:
-                self.update(previous | press.alignment.damage(self, press))
+                self.update(previous | self._drag_damage(press))
+
+    def _drag_damage(self, press):
+        trail = self.trail.area().intersected(QRectF(self.rect())).toAlignedRect()
+        return press.alignment.damage(self, press) | trail
 
     def mouseMoveEvent(self, event):
         pos = event.position()
@@ -603,7 +663,8 @@ class Canvas(QWidget):
             minimum = min(self.options.overlap_mm + .01, widths[i], widths[i + 1])
             if minimum < .01:
                 return
-            changed = resize_adjacent_panel_widths(widths, i, (pos.x() - start) / scale,
+            shift = self.catch_seam(sum(widths[:i + 1]), (pos.x() - start) / scale, event.modifiers())
+            changed = resize_adjacent_panel_widths(widths, i, shift,
                                                    min_width_mm=minimum)
             if changed != self.options.widths_mm:
                 self.widthsChanged.emit(changed)
@@ -624,12 +685,31 @@ class Canvas(QWidget):
                 self.setCursor(Qt.CursorShape.SplitHCursor if hit is not None else self._rest_cursor(pos))
                 self.update()
 
+    def guide_lines(self):
+        """Boothworks: where its guides are, for artboards to catch on. Places along x, and along y."""
+        return (), ()
+
+    def guides_on_artwork(self):
+        """The same guides, measured from the finished artwork."""
+        zero = (self.page_rect().topLeft() - self._center() - self.pan) / self.scale
+        bleed = self.options.bleed_mm
+        across, down = self.guide_lines()
+        return [x - zero.x() - bleed for x in across], [y - zero.y() - bleed for y in down]
+
+    def catch_seam(self, place, shift, modifiers):
+        """Boothworks: how far a seam goes so that it meets a guide. place is where it was in the finished artwork."""
+        return shift
+
+    def moving_zone(self):
+        """Boothworks: a QRegion with what else looks different at another time of effects.clock."""
+        return QRegion()
+
     def _set_hover(self, key):
         if self.hovered_board != key:
             for k in (self.hovered_board, key):
                 if k in self.scene.rects:
                     rect = self.scene.rect(k, self.scale, self._center()+self.pan)
-                    self.update(rect.adjusted(-4, -4, 4, 4).toAlignedRect())
+                    self.update(rect.adjusted(-REACH, -REACH, REACH, REACH).toAlignedRect())
             self.hovered_board = key
 
     def _board_hover(self, pos):
@@ -749,6 +829,7 @@ class Canvas(QWidget):
         center = self.scene.recenter()
         self.zoom = self._limit_zoom(self.zoom * scale / self.scale)
         self.pan += center * scale
+        self.trail.view = self._view_key  # nothing moved on screen
         self.zoomChanged.emit(self.zoom)
         self.boardsMoved.emit()
         self.update()
@@ -779,9 +860,12 @@ class Canvas(QWidget):
         if (key in arrows and self.scene.multi and self.can_move and self.selected_boards
                 and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier)):
             self._stop_motion()
-            step = 10 if event.modifiers() else 1
+            step = QPointF(*arrows[key]) * (10 if event.modifiers() else 1)
+            if not self.trail.alive():
+                self._begin_trail(self.selected_boards)
             for k in self.selected_boards:
-                self.scene.rects[k].translate(QPointF(*arrows[key])*step)
+                self.scene.rects[k].translate(step)
+            self._move_trail(self.trail.offset + step * self.scale)
             self._moved()
             return
         super().keyPressEvent(event)
@@ -800,32 +884,69 @@ class Canvas(QWidget):
         super().focusOutEvent(event)
 
     def paintEvent(self, event):
-        self.paint_surface(self)
+        with QPainter(self) as p:
+            if self.effects.paint(p, event.region()):
+                return
+        self._dirty = event.region()
+        try:
+            self.paint_surface(self)
+        finally:
+            self._dirty = None
+
+    def paint_rest(self, p, region):
+        """All but the desk, the glows and what paint_names does."""
+        self._dirty, self._everything = region, False
+        try:
+            self._paint_rest(p)
+        finally:
+            self._dirty, self._everything = None, True
+
+    def paint_names(self, p, region):
+        self.scene.draw_labels(self, p, self.scene.visible(self), region)
+        self.map.paint(self, p)
+
+    def paint_desk(self, p):
+        if self.grid:
+            p.drawTiledPixmap(self.rect(), self.tile)
+        else:
+            p.fillRect(self.rect(), QColor(self.colors["desk"]))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.effects.wake()
 
     def paint_surface(self, surface):
         with QPainter(surface) as p:
-            if self.grid:
-                p.drawTiledPixmap(self.rect(), self.tile)
-            else:
-                p.fillRect(self.rect(), QColor(self.colors["desk"]))
-            self._draw_artwork(p)
-            if (not self.scene.multi and self.scene.active in self.highlighted_boards
-                    and self.options and not self.image.isNull()):
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(QColor("#80cdff"), 2))
-                p.drawRect(self.page_rect().adjusted(-2, -2, 2, 2))
-            press = self._board_press
-            if press and press.alignment:
-                press.alignment.paint(self, p, press)
-            if press and press.box is not None:
-                p.setBrush(QColor(48, 156, 255, 48))
-                p.setPen(QPen(QColor("#80cdff"), 1.5))
-                p.drawRect(press.box)
+            self.paint_desk(p)
+            if not self.scene.multi and self.scene.active and self.options and not self.image.isNull():
+                key = self.scene.active
+                self.effects.draw(p, key, self.page_rect(), self.scene.glow(key), key in self.effects.chosen(), key in self.highlighted_boards)
+            self._paint_rest(p)
+
+    def _paint_rest(self, p):
+        self._draw_artwork(p)
+        if (not self.scene.multi and self.scene.active in self.highlighted_boards
+                and self.options and not self.image.isNull()):
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor("#80cdff"), 2))
+            p.drawRect(self.page_rect().adjusted(-2, -2, 2, 2))
+        press = self._board_press
+        if press and press.alignment:
+            press.alignment.paint(self, p, press)
+        if press and press.box is not None:
+            p.setBrush(QColor(48, 156, 255, 48))
+            p.setPen(QPen(QColor("#80cdff"), 1.5))
+            p.drawRect(press.box)
+        if self._everything:
             self.map.paint(self, p)
 
     def _draw_artwork(self, p):
         if self.scene.multi:
             press = self._board_press
+            if self.trail.view == self._view_key:
+                self.trail.paint(p, QRectF(self.rect()))
+            else:
+                self.trail.clear()  # the canvas was moved or zoomed
             if press and press.alignment:
                 self._draw_group(p, press)
                 return
@@ -839,13 +960,16 @@ class Canvas(QWidget):
                     p.setBrush(Qt.BrushStyle.NoBrush)
                     p.drawRects(added)
                 return
-            if ((self._panning or self.settle.isActive()) and len(self.scene.rects) >= 24
+            if ((self._panning or self.settle.isActive() or self.trail.alive()) and len(self.scene.rects) >= 24
                     and self.background.paint(self, p, self._layer_key(), self._overview)):
                 return
             visible = self.scene.visible(self)
             self.cache.request(visible)
-            self.scene.draw(self, p, visible)
+            self.scene.draw(self, p, visible, dirty=self._dirty, everything=self._everything)
             if self.image.isNull() or not self.options or self.scene.active not in visible:
+                return
+            if self._dirty is not None and not self._dirty.intersects(
+                    visible[self.scene.active].adjusted(-REACH, -30, REACH, REACH).toAlignedRect()):
                 return
         self._detail(p)
 
@@ -882,7 +1006,7 @@ class Canvas(QWidget):
 
     def _detail(self, p):
         if self.image.isNull() or not self.options:
-            p.setPen(QColor("#d6dde6"))
+            p.setPen(QColor("#dcdcdc"))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.message)
             return
         box = self.page_rect()
@@ -908,7 +1032,7 @@ class Canvas(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(QColor("#77dcff"), 2))
                 p.drawRect(QRectF(box.x() + sheet.content_left * s, box.y() + top * s, sheet.width * s, h * s))
-            if not self.scene.multi:
+            if not self.scene.multi and self.own_rulers:
                 rulers.draw(self, p, box)
 
     def prepare_raster_ticks(self, dpi, jpeg):
@@ -970,7 +1094,7 @@ class Canvas(QWidget):
         if bleed > 0:
             p.setPen(QPen(QColor(255, 255, 255, 195), 1, Qt.PenStyle.DashLine))
             p.drawRect(box.adjusted(bleed, bleed, -bleed, -bleed))
-        font = QFont("Segoe UI")
+        font = QFont(self.font())
         font.setPixelSize(12)
         font.setWeight(QFont.Weight.DemiBold)
         p.setFont(font)
@@ -979,14 +1103,16 @@ class Canvas(QWidget):
         top = box.top()
         occupied = -math.inf
         if top >= 55 and not self.scene.multi:
+            names = self.panel_names if len(self.panel_names) == len(self.panels) else ()
             for panel in self.panels:
                 width = panel.width * s
                 left = box.left() + panel.content_left * s
                 if width < 27 or left + width < 0 or left > self.width():
                     continue
-                label = f"Panel {panel.index}   ·   {format_panel_label(panel.width)} mm"
+                name = names[panel.index - 1] if names else f"Panel {panel.index}"
+                label = f"{name}   ·   {format_panel_label(panel.width)} mm"
                 if p.fontMetrics().horizontalAdvance(label) > width - 22:
-                    label = str(panel.index)
+                    label = name if names and p.fontMetrics().horizontalAdvance(name) < width - 4 else str(panel.index)
                 p.setPen(QColor("#e5ebf4"))
                 p.drawText(QRectF(left, top - 31, width, 23), Qt.AlignmentFlag.AlignCenter, label)
         bands, seams, handles = [], [], []

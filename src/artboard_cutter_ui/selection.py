@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from functools import partial
 
-from PySide6.QtCore import QSignalBlocker, Qt, QVariantAnimation
-from PySide6.QtWidgets import QButtonGroup
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import QButtonGroup, QSizePolicy
 
 from src.artboard_cutter_core.layout import format_panel_label
-from src.artboard_cutter_core.sizing import Allowance, finished_size, plan_resize
+from src.artboard_cutter_core.overlap_marks import parse_mark_opacity
+from src.artboard_cutter_core.sizing import Allowance, finished_size
 
-from .controls import Field, Inspector, Switch, above, box, label, line, row
+from .controls import Field, Inspector, Opacity, Switch, above, box, label, line, row
 from .floating import FloatingInspector
+from .issues import IssueList
 
 VARIES = "Varies"
 
@@ -43,12 +45,10 @@ class SelectionInspector(FloatingInspector):
         self.shown = {}  # what each box says when nobody is typing
         layout = self.form.layout()
         self.fields = {name: Field() for name in ("width", "height", "bleed_mm", "overlap_mm")}
+        percent = self.fields["overlap_mark_opacity"] = Field("%")
         for name, field in self.fields.items():
             field.editingFinished.connect(partial(self.apply, name))
-        layout.addWidget(row(above("Total width", self.fields["width"]), above("Height", self.fields["height"]), spacing=12))
-        self.stretch = label("", "warning")
-        self.stretch.setWordWrap(True)
-        layout.addWidget(self.stretch)
+        layout.addWidget(studio.size_row(self.fields["width"], self.fields["height"]))
         layout.addWidget(line())
         self.switch = Switch("Bleed and overlap of all selected artboards")
         self.switch.setToolTip("Turn bleed and overlap on or off for all selected artboards. Each remembers its values.")
@@ -70,7 +70,28 @@ class SelectionInspector(FloatingInspector):
             self.methods.addButton(button)
             segment.layout().addWidget(button, 1)
         self.allowance.layout().addWidget(segment)
+        self.marks = Switch("Overlap marks of all selected artboards")
+        self.marks.setToolTip("Turn overlap marks on or off for all selected artboards.")
+        self.marks.toggled.connect(lambda on: self._change(allowance=Allowance(overlap_marks=on)))
+        self.marks_note = label("", "hint")
+        self.allowance.layout().addWidget(row(label("Overlap marks", "text"), self.marks_note, None, self.marks))
+        self.opacity = Opacity(Qt.Orientation.Horizontal)
+        self.opacity.setRange(0, 100)
+        self.opacity.setAccessibleName("Mark opacity of all selected artboards")
+        self.opacity.valueChanged.connect(self._slide)
+        self.opacity.sliderReleased.connect(partial(self.apply, "overlap_mark_opacity"))
+        percent.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        percent.setFixedWidth(74)
+        percent.setAccessibleName("Mark opacity of all selected artboards (%)")
+        self.opacity_row = row(label("Opacity"), self.opacity, percent, spacing=12)
+        self.allowance.layout().addWidget(self.opacity_row)
         layout.addWidget(self.allowance)
+        self.warnings = box(vertical=True, spacing=8)
+        self.warnings.layout().addWidget(line())
+        self.warnings.layout().addWidget(label("Warnings", "heading"))
+        self.issues = IssueList(studio, lambda: self.keys)
+        self.warnings.layout().addWidget(self.issues)
+        layout.addWidget(self.warnings)
         layout.addStretch()
 
     @property
@@ -101,7 +122,9 @@ class SelectionInspector(FloatingInspector):
 
     def tall(self):
         width = min(298, max(1, self.canvas.width() - 12)) - 10
-        return 42 + self.form.layout().totalHeightForWidth(width)
+        layout = self.form.layout()
+        # Without a line that wraps, a layout has no height for a width and says -1.
+        return 42 + (layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else layout.totalSizeHint().height())
 
     def leave(self):
         self.closed = True
@@ -117,6 +140,7 @@ class SelectionInspector(FloatingInspector):
             "height": common(format_panel_label(s[1]) if s else "" for s in sizes),
             "bleed_mm": common(shown_number(p.bleed_mm) for p in profiles),
             "overlap_mm": common(shown_number(p.overlap_mm) for p in profiles),
+            "overlap_mark_opacity": common(shown_number(p.overlap_mark_opacity) for p in profiles),
         }
         for name, value in values.items():
             field = self.fields[name]
@@ -127,7 +151,7 @@ class SelectionInspector(FloatingInspector):
             if field.text() != self.shown[name] or field.isUndoAvailable():  # from here on, Ctrl+Z takes back the change
                 field.setText(self.shown[name])
         on = sum(p.bleed_on for p in profiles)
-        self._show_switch(1.0 if on == count else 0.5 if on else 0.0)
+        self.switch.show_share(on, count)
         self.allowance.setVisible(on == count)
         self.bleed_note.setVisible(on != count)
         self.bleed_note.setText(f"{VARIES}. On for {on} of {count} artboards." if on else
@@ -137,21 +161,28 @@ class SelectionInspector(FloatingInspector):
         for i, button in enumerate(self.methods.buttons()):
             button.setChecked(left is not None and i == left)
         self.methods.setExclusive(left is not None)
-        stretched = [s for p in profiles if (s := plan_resize(p, None, None).stretch) > 0.01]
-        self.stretch.setVisible(bool(stretched))
-        if stretched:
-            self.stretch.setText(f"Stretches {len(stretched)} of {count} artworks, by up to {max(stretched):.1%}.")
+        marked = sum(p.overlap_marks for p in profiles)
+        self.marks.show_share(marked, count)
+        self.marks_note.setText(f"On for {marked} of {count}" if 0 < marked < count else "")
+        self.opacity_row.setVisible(marked == count)
+        if not self.opacity.isSliderDown():
+            with QSignalBlocker(self.opacity):
+                self.opacity.setValue(self._percent(values["overlap_mark_opacity"] or profiles[0].overlap_mark_opacity))
+        self.issues.refresh()
+        self.warnings.setVisible(not self.issues.empty)
 
-    def _show_switch(self, place):
-        """In the middle, the switch means that some are on and some are off. The next click turns all on."""
-        switch = self.switch
-        with QSignalBlocker(switch):
-            switch.setChecked(place == 1)
-        if switch.motion.state() == QVariantAnimation.State.Running and switch.motion.endValue() == place:
-            return
-        switch.motion.stop()
-        switch.offset = place
-        switch.update()
+    @staticmethod
+    def _percent(text):
+        try:
+            return parse_mark_opacity(text)
+        except ValueError:
+            return 0
+
+    def _slide(self, value):
+        """A drag shows its value, and is given to the artboards when it ends."""
+        self.fields["overlap_mark_opacity"].setText(str(value))
+        if not self.opacity.isSliderDown():
+            self.apply("overlap_mark_opacity")
 
     def apply(self, name):
         """Give all selected artboards what was typed. False if it can't be used."""
@@ -162,14 +193,18 @@ class SelectionInspector(FloatingInspector):
         if not text and name != "overlap_mm":
             field.setText(before)
             return True
+        wrong = "Enter a size in mm, such as 1200."
         try:
+            if name == "overlap_mark_opacity":
+                wrong = "Enter an opacity from 0 to 100%, without decimals."
+                text = str(parse_mark_opacity(text))
             value = float(text or 0)
-            good = 0 <= value < float("inf") and (value > 0 or name in ("bleed_mm", "overlap_mm"))
+            good = 0 <= value < float("inf") and (value > 0 or name not in ("width", "height"))
         except ValueError:
             good = False
         if not good:
             field.setText(before)
-            self.studio._status("Enter a size in mm, such as 1200.", True, temporary=True)
+            self.studio._status(wrong, True, temporary=True)
             return False
         self.shown[name] = text
         if name in ("width", "height"):

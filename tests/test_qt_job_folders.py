@@ -87,7 +87,6 @@ class JobFolderTests(DesktopCase):
         self.assertFalse(self.out.exists())
         other.export()
         self.wait(window=other)
-        self.assertTrue(any(str(self.out) in text for title, text in self.messages if title == "Export preflight"))
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["Wall_1.pdf", "Wall_2.pdf"])
         self.assertFalse(previous.exists())
         self.assertFalse(list(job.parent.glob("*.pdf")))

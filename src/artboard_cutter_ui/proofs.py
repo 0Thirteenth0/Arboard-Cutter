@@ -131,7 +131,7 @@ class ProofStrip(QAbstractScrollArea):
         c = self.canvas
         sheet = c.panels[i]
         w, h = sheet.outer_width, getattr(sheet, "outer_height", c.page_h)
-        font = QFont("Segoe UI")
+        font = QFont(self.font())
         font.setPixelSize(12)
         painter.setFont(font)
         size = self.dimensions(i)

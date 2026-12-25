@@ -92,7 +92,8 @@ class FloatingInspector(QFrame):
         return 396
 
     def _room(self):
-        return min(max(1, self.canvas.height()-12), 40 if self.contents.isHidden() else self.tall())
+        room = self.canvas.room
+        return min(max(1, self.canvas.height()-room.top()-room.bottom()-12), 40 if self.contents.isHidden() else self.tall())
 
     def set_title(self, name):
         self.handle.set_value("⠿  " + name, tooltip=f"{name}   ·   Drag to move, double-click to reset")
@@ -114,8 +115,9 @@ class FloatingInspector(QFrame):
         self.place()
 
     def clamp(self, point):
-        return QPoint(max(6, min(self.canvas.width()-self.width()-6, point.x())),
-                      max(6, min(self.canvas.height()-self.height()-6, point.y())))
+        room = self.canvas.room
+        return QPoint(max(room.left()+6, min(self.canvas.width()-room.right()-self.width()-6, point.x())),
+                      max(room.top()+6, min(self.canvas.height()-room.bottom()-self.height()-6, point.y())))
 
     def park(self, point):
         self.position = self.clamp(point)
@@ -127,8 +129,10 @@ class FloatingInspector(QFrame):
         if self.position is not None or keep:
             self.move(self.clamp(self.position if self.position is not None else self.pos()))
             return
-        right, bottom = w - self.width() - 13, h - self.height() - 12
-        corners = [QPoint(right, 12), QPoint(13, 12), QPoint(right, bottom), QPoint(13, bottom)]
+        room = self.canvas.room
+        left, top = room.left() + 13, room.top() + 12
+        right, bottom = w - room.right() - self.width() - 13, h - room.bottom() - self.height() - 12
+        corners = [QPoint(right, top), QPoint(left, top), QPoint(right, bottom), QPoint(left, bottom)]
         scene = self.canvas.scene
         boxes = scene.visible(self.canvas) if scene.multi else {scene.active: self.canvas.page_rect()}
 

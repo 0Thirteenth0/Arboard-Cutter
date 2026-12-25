@@ -29,16 +29,23 @@ from .cropping import CropActions
 from .drawer import Drawer
 from .editor import Editor
 from .floating import FloatingInspector
+from .issues import IssueActions
 from .library import ArtworkActions
 from .printing import PrintActions
 from .selection import SelectionInspector
-from .session import JobActions
+from .session import RECOVER, JobActions
 from .sizing import SizeActions
 from .style import PALETTES, icon, stylesheet
 from .workers import Workers
 
 
-class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, JobActions, QMainWindow):
+class Studio(Editor, ArtworkActions, SizeActions, CropActions, IssueActions, PrintActions, JobActions, QMainWindow):
+    # The window in artboard_cutter_desk has its own.
+    palettes = PALETTES
+    make_canvas = Canvas
+    make_drawer = Drawer
+    make_sheet = staticmethod(stylesheet)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Artboard Cutter")
@@ -52,17 +59,22 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         self.focus_mode = False
         self._return_inspector = None
         self._feedback = ""
+        self.chains = []  # the buttons that keep proportions, on both settings windows
+        self._feedback_warns = False
         self.pending = set()
         self.workers = Workers(self)
         self.workers.event.connect(self._worker_event, Qt.ConnectionType.QueuedConnection)
         self.workers.idle.connect(self._idle)
         self.setup_session()
+        self.keep_shape = self.session.settings.keep_shape
         self.setup_printing()
         self._message_token = QTimer(self, singleShot=True)
         self._message_token.timeout.connect(self._restore_status)
         self.theme = normalize_theme_name(self.session.settings.theme)
-        self.colors = PALETTES[self.theme]
-        self.canvas = Canvas()
+        self.colors = self.palettes[self.theme]
+        self.canvas = self.make_canvas()
+        self.setFocusProxy(self.canvas)  # so that the keys of the tools work as soon as the page is shown
+        self.canvas.effects.on = self.session.settings.glow_effects
         self.canvas.selectionRequested.connect(self.select_artboard)
         self.canvas.restoreRequested.connect(self._restore_selection)
         self.canvas.widthsChanged.connect(self._drag_widths)
@@ -73,13 +85,16 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         self.setCentralWidget(root)
         self.header = self._header()
         self.preview_area = self._workspace()
-        self.drawer = Drawer(self)
-        self.tree = self.drawer.tree
-        self.setup_library()
-        self.setup_sizing()
-        self.setup_cropping()
+        # The drawer shows and hides the preview. Without a parent, that opens it as a window of its own,
+        # which Windows may paint before the canvas has its colors.
         self.left = box("workspace", vertical=True, spacing=0)
         self.left.layout().addWidget(self.preview_area, 1)
+        self.drawer = self.make_drawer(self)
+        self.tree = self.drawer.tree
+        self.setup_library()
+        self.setup_issues()
+        self.setup_sizing()
+        self.setup_cropping()
         self.left.layout().addWidget(line())
         self.left.layout().addWidget(self.drawer)
         self.settings_position = None  # where the user dragged the floating settings
@@ -180,11 +195,15 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
             self._icons.append((item, glyph))
         return item
 
+    def set_glow_effects(self, on):
+        self.canvas.effects.set_on(on)
+        self.persist()
+
     def set_theme(self, name):
         name = normalize_theme_name(name)
         self.theme = name
-        c = self.colors = PALETTES[name]
-        self.setStyleSheet(stylesheet(c))
+        c = self.colors = self.palettes[name]
+        self.setStyleSheet(self.make_sheet(c))
         self.canvas.set_colors(c)
         for item, glyph in self._icons:
             color = c["text"] if item.text() else c["sub"]
@@ -200,6 +219,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         self.mark_toggle.update()
         self.inspector.update_icon()
         self.selection_settings.update_icon()
+        self.show_shape()
         self.drawer._fit()
 
     def _header(self):
@@ -229,7 +249,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
     def _menu(self):
         menu = QMenu(self)
         themes = menu.addMenu("Appearance")
-        for name in PALETTES:
+        for name in self.palettes:
             action = themes.addAction(name)
             action.setCheckable(True)
             action.setChecked(self.theme == name)
@@ -243,6 +263,10 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         glide.setCheckable(True)
         glide.setChecked(self.canvas.glide)
         glide.toggled.connect(lambda on: setattr(self.canvas, "glide", on))
+        effects = menu.addAction("Glow effects")
+        effects.setCheckable(True)
+        effects.setChecked(self.canvas.effects.on)
+        effects.toggled.connect(self.set_glow_effects)
         menu.addAction("Open logs folder", self.open_logs)
         menu.addSeparator()
         menu.addAction("Open Harbor sample", lambda: self.add_files([SAMPLE_PATH], sample=True)).setEnabled(not self.busy)
@@ -263,9 +287,13 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
             "Shift-click to add an artboard. Shift-drag a box to add to the selection, also from artwork. "
             "Ctrl-click toggles one artboard. Ctrl+A selects all artboards after imports finish. "
             "The bottom format picker changes all selected artboards. Mixed formats keeps each choice. "
-            "While several are selected, the floating settings change size, bleed and overlap of all of them. "
+            "While several are selected, the floating settings change size, bleed, overlap and overlap marks of all of them. "
             "Varies means that they differ. "
-            "Batch size sets one finished size, bleed and overlap for the selected artboards, or for all of them. "
+            "The chain between width and height keeps the shape: type one side and the other follows. "
+            "A blue glow around an artboard means that it is still to be exported, a green one that it was exported. "
+            "Yellow is a warning and red a serious problem. "
+            "The Warnings tab says what it is, and Dismiss removes what doesn't matter. "
+            "Batch size sets one finished size, bleed, overlap and overlap marks for the selected artboards, or for all of them. "
             "Right-click artwork to crop it. The original file stays whole, and the crop can be changed or removed. "
             "Drag an artboard's name or artwork to move it, and with it all that are selected. Esc cancels a drag. Double-click to focus. "
             "Drag the settings header to move it or double-click it to restore automatic placement. "
@@ -273,13 +301,13 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
             "Double-click its name to rename the output. Space toggles inclusion.\n\n"
             "Set or Enter divides the finished width equally. Drag a seam to resize neighboring panels. "
             "In LED screen mode, drag or draw the opening. Switch to Manual to edit the four pieces. "
-            "In Manual, split panels into rows, drag edges or draw new pieces in gaps. Hold Alt to turn off snapping "
+            "In Manual, split panels into rows, drag edges or draw new pieces in gaps. Hold Ctrl to turn off snapping "
             "and move one edge independently. The reference point stays fixed when you type a new size.\n\n"
             "A join anywhere along a side applies overlap to the entire side. Left puts horizontal overlap "
             "on the lower piece. Sides without joins use bleed. Marks print only in outside bleed. "
             "Click a print piece to locate it. Middle-drag or Space-drag to pan. Wheel to zoom. "
             "With canvas focus, press F to fit the selection, Tab for focus mode or arrows to nudge "
-            "by 1 mm (Shift for 10 mm). Hold Alt to bypass artboard snapping. Double-click blank space to fit all.\n\n"
+            "by 1 mm (Shift for 10 mm). Hold Ctrl to leave out artboard snapping. Double-click blank space to fit all.\n\n"
             "Ctrl+O    Add files\nCtrl+L    Load job\nShift+S or Ctrl+S    Save job\n"
             "Ctrl+Shift+S    Save As in the output folder\nCtrl+Enter    Export selected\n"
             "Ctrl+J    Toggle file list\nCtrl+0    Fit all\nCtrl+1    Focus artwork\n"
@@ -321,7 +349,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         self.next = self.button("", "Next page", lambda: self.change_page(1), "next")
         self.navigation = row(self.previous, self.page_label, self.next, spacing=2)
         self.navigation.hide()
-        self.size_button = self.button(" Batch size", "Set size, bleed and overlap for the selected artboards, or for all of them",
+        self.size_button = self.button(" Batch size", "Set size, bleed, overlap and marks for the selected artboards, or for all of them",
                                        self.batch_size, "resize")
         self.size_button.hide()
         self.crop_button = self.button(" Crop", "Crop this artwork   Shift+C", self.crop_artboard, "crop")
@@ -367,7 +395,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         lower.layout().addSpacing(6)
         lower.layout().addWidget(line(True))
         self.grid_button = self.button("", "Dot grid", self._canvas_tools, "grid")
-        self.snap_button = self.button("", "Snap artboards to edges and centers   Hold Alt to bypass",
+        self.snap_button = self.button("", "Snap artboards to edges and centers   Hold Ctrl to leave it out",
                                        self._canvas_tools, "snap")
         self.map_button = self.button("", "Navigator   Click or drag to pan", self._canvas_tools, "map")
         for item in (self.grid_button, self.snap_button, self.map_button):
@@ -551,7 +579,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
                 self._status("Select artboards to export. Ctrl+A selects all.")
             elif self.profile:
                 self._status(self._feedback or "Ready to export",
-                             warning=not self._valid or self._feedback.startswith(("Artwork", "Marks", "Apply", "No joins", "Bleed")))
+                             warning=not self._valid or self._feedback_warns)
             else:
                 self._status("Add artwork to start a job.")
 
@@ -610,6 +638,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
             self.summary.setText(detail)
             self.run.setToolTip(f"Export selected · {detail}   Ctrl+Enter" if checked else
                                 "Select an artboard or press Ctrl+A to select all")
+        self.check_issues()
         self.selection_settings.refresh()
 
     def _piece_count(self):
@@ -694,7 +723,9 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
         if question:
             dialog.setIcon(QMessageBox.Icon.Question)
             dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            dialog.setDefaultButton(QMessageBox.StandardButton.No)
+            # Enter never loses work: here No would delete what wasn't saved.
+            safe = QMessageBox.StandardButton.Yes if title == RECOVER else QMessageBox.StandardButton.No
+            dialog.setDefaultButton(safe)
         else:
             dialog.setIcon(QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Information)
         result = dialog.exec()
@@ -747,7 +778,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
             self._close_after_save = True
             return False
         if self.job_busy and (self.profiles or self.pending):
-            self._status("Wait for the job to finish loading before closing.", temporary=True)
+            self._status("Wait for the job to finish loading before closing.", True, temporary=True)
             return False
         if self._exporting:
             if self._keep_snapshot or not self.confirm(
@@ -759,7 +790,7 @@ class Studio(Editor, ArtworkActions, SizeActions, CropActions, PrintActions, Job
                 self.cancel_export()
                 return False
         if self.canvas.editing_gesture:
-            self._status("Release the mouse or press Esc before closing.", temporary=True)
+            self._status("Release the mouse or press Esc before closing.", True, temporary=True)
             return False
         if not self.piece_editor.apply_fields():
             return False

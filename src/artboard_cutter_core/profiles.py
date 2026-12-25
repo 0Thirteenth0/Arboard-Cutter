@@ -67,6 +67,10 @@ class ArtworkProfile:
     canvas_position: tuple[float, float] | None = None
     # Off prints without bleed and overlap. The typed values stay for when it is on again.
     bleed_on: bool = True
+    # Boothworks: what the panels of a planned wall are called, from left to right. Shown while there are as many, print files are named after the artwork.
+    panel_names: tuple[str, ...] = ()
+    # Codes of the warnings, see issues.py, that don't matter for this artboard.
+    dismissed: tuple[str, ...] = ()
 
     @property
     def active_bleed_mm(self) -> float:
@@ -91,8 +95,13 @@ class ArtworkProfile:
         self.source_page_count = page.page_count
         if changed:
             self.source_changed = True
+            self.warn_again("changed")
             self.mark_edited()
         return changed
+
+    def warn_again(self, code: str) -> None:
+        """It happened once more, so an earlier dismissal doesn't cover it."""
+        self.dismissed = tuple(c for c in self.dismissed if c != code)
 
     def mark_edited(self) -> None:
         self.validation_state = "pending"

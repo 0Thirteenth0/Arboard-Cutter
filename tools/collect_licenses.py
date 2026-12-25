@@ -45,11 +45,15 @@ def collect_licenses(target: Path) -> dict:
     # CPython's combined license includes notices for its bundled libraries.
     runtime = Path(sys.base_prefix)
     # The wheels do not always include the open-source license texts.
-    qt = Path(__file__).resolve().parents[1] / 'assets' / 'licenses'
+    root = Path(__file__).resolve().parents[1]
+    qt = root / 'assets' / 'licenses'
+    look = root / 'src' / 'artboard_cutter_desk' / 'look'
     runtime_files = {
         Path('Python/LICENSE.txt'): runtime / 'LICENSE.txt',
         Path('Qt/gpl-3.0.txt'): qt / 'gpl-3.0.txt',
         Path('Qt/lgpl-3.0.txt'): qt / 'lgpl-3.0.txt',
+        Path('Barlow/OFL.txt'): look / 'fonts' / 'OFL.txt',
+        Path('Phosphor Icons/LICENSE'): look / 'icons' / 'LICENSE',
     }
     copies.update(runtime_files)
     manifest['runtime_files'] = sorted(path.as_posix() for path in runtime_files)

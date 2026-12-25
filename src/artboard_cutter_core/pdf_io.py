@@ -291,6 +291,11 @@ class _TiffPage:
             )
 
     @property
+    def pixel_size(self):
+        size = self._width, self._height
+        return size[::-1] if self._orientation >= 5 else size
+
+    @property
     def raw_rgb_icc(self) -> bytes | None:
         return self._raw_icc("RGB")
 

@@ -63,7 +63,7 @@ class BleedSwitchTests(DesktopCase):
         w._history(1)
         self.assertFalse(w.profile.bleed_on)
 
-    def test_exported_panels_follow_the_switch_and_export_says_so(self):
+    def test_exported_panels_follow_the_switch(self):
         for on, expected in ((False, [(100, 100)] * 2), (True, [(140, 140)] * 2)):
             self.queue(self.bled(bleed_on=on))
             self.messages.clear()
@@ -73,8 +73,7 @@ class BleedSwitchTests(DesktopCase):
             self.w.export()
             self.wait()
             self.assertEqual(self.sizes(folder), expected, self.messages)
-            text = dict(self.messages)["Export preflight"]
-            self.assertEqual("Bleed and overlap are OFF for 1 of 1" in text, not on)
+            self.assertFalse(self.messages)
 
     def test_saved_jobs_keep_values_and_earlier_programs_refuse_a_job_with_it_off(self):
         job = self.root / "Wall.artboard-job"

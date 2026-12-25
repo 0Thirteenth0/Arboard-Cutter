@@ -87,7 +87,7 @@ class RendererTests(DesktopCase):
         target.write_bytes(b"original")
 
         def replace_behind_approval(title, message):
-            if title == "Approve file changes?":
+            if title == "Replace existing files?":
                 target.write_bytes(b"third-party replacement")
             return True
 
@@ -99,7 +99,7 @@ class RendererTests(DesktopCase):
         self.assertFalse((self.out / "Mural_2.tif").exists())
 
         def change_icc(title, message):
-            if title == "Export preflight":
+            if title == "Replace existing files?":
                 profile.write_bytes(b"not the approved profile")
             return True
 
@@ -136,9 +136,11 @@ class RendererTests(DesktopCase):
         w = self.w
         self.queue(self.row(self.large_png()))
         renderer = w.workers.renderer
+        self.out.mkdir()
+        (self.out / "Mural_1.pdf").write_bytes(b"old")
 
         def lose_renderer(title, message):
-            if title == "Export preflight":
+            if title == "Replace existing files?":
                 # Simulate transport failure after approval, before publication.
                 renderer.pipe.close()
             return True
@@ -149,7 +151,7 @@ class RendererTests(DesktopCase):
         self.assertIn("renderer stopped", self.messages[-1][1])
         self.assertIsNone(renderer.process)
         self.assertEqual(w.profile.output_status, "Interrupted")
-        self.assertFalse(list(self.out.iterdir()))
+        self.assertEqual([p.read_bytes() for p in self.out.iterdir()], [b"old"])
         self.assertTrue(w.inspector.isEnabled())
         w.confirm = lambda *_: True
         w.retry()

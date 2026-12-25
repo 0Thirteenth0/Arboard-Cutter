@@ -4,15 +4,47 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [1.8.0]
 
-### Plain colors stored as a pattern
+### Fixed
 
-- Illustrator can store a plain color as small squares, edge to edge. They no longer show as a grid of thin light lines in the preview, TIFF, JPEG and picture PDF exports. Lossless PDF never had the lines and keeps the client's pattern.
+- Starting no longer stops with "'Canvas' object has no attribute 'colors'". The preview was opened for a moment as a window of its own, and on some computers Windows drew it before it had its colors.
+
+### New window
+
+- The canvas fills the window, and the tools, the settings, the panel list and the map float over it. **?** shows all keys.
+- Drag guides out of the rulers. Artboards snap to them. Each job keeps its own guides.
+- Boxes for sizes take sums such as `1200*3+40`.
+- Errors and refusals show in a window instead of the bottom line.
+- The window is dark, in **Dark** or **High contrast**. The light themes are gone.
+- Coming back to the window checks whether artwork was saved again in another program.
+- Pictures with a stored resolution below 72 dpi come in at their real size.
+
+### Ready from the start
+
+- New users start with **Lossless PDF**, which keeps vectors, fonts and CMYK. Before, it was a 150 dpi RGB picture. Saved settings stay as they are.
+- The settings window for several artboards shows all of its content while bleed and overlap are on.
+
+### Fewer questions
+
+- Exporting asks at most one question: whether to replace or delete files in the output folder. It covers the whole batch. Everything else goes to the canvas, the final message and the Activity log.
+- An artboard with a warning glows yellow, and red when it is serious. The **Warnings** tab of its settings says what is wrong, and each warning has a **Dismiss** button that removes it. With several artboards selected, one click dismisses it for all of them. **Bring back** shows dismissed warnings again. Dismissed warnings are saved with the job, and come back if the problem gets worse.
+- Artwork that is scaled more in one direction isn't pointed out any more. The scale is still in the tooltip of the artwork name at the bottom left.
+- Overlap marks can stay on for artboards with a single panel or without overlap. They get no marks, and no warning.
+- Missing files are skipped, and changed files print as they are now. The final message says how many.
+
+### Keep proportions
+
+- The chain between **Total width** and **Height** works as in Illustrator. While it is on, typing one side changes the other. It covers one artboard and several selected ones, and is remembered.
 
 ### Settings for all selected artboards
 
-- While several artboards are selected, the floating settings change the width, height, bleed and overlap of all of them. **Varies** in a box means that they differ. One **Ctrl+Z** takes a change back everywhere.
+- While several artboards are selected, the floating settings change the width, height, bleed, overlap, overlap marks and mark opacity of all of them. **Varies** in a box means that they differ. One **Ctrl+Z** takes a change back everywhere.
+
+### Blurry pictures
+
+- The inspector shows the **Picture quality** of the open artboard: the lowest dpi of its pictures at the size they are printed. Below 72 dpi it is marked as blurry.
+- Text, shapes, gradients and soft shadows never count, and neither does what a crop leaves out.
 
 ### Crop
 
@@ -28,9 +60,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Batch size
 
-- **Batch size** sets one finished size for the selected artboards, or for all of them when fewer than two are selected. Leave the width or the height empty to keep the shape of each artwork.
-- It names the artboards whose size differs from most others, and shows how much each one would stretch before anything changes.
-- The same window switches bleed and overlap on or off and sets their values. Off keeps the values of each artboard. Where artboards differ, each keeps its own until you choose.
+- **Batch size** sets one finished size for the selected artboards, or for all of them when fewer than two are selected. With the chain between width and height on, each artwork keeps its shape.
+- It names the artboards whose size differs from most others, sets the usual size with one button, and shows how much each one would stretch before anything changes.
+- The same window sets bleed, overlap, overlap marks and their opacity. Off keeps the values of each artboard. **Varies** means that the artboards differ, and each keeps its own value until you set one.
 - One **Ctrl+Z** takes back the whole batch. Artboards edited since then keep those edits.
 
 ### Delete key

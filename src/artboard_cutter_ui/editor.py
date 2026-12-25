@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QSignalBlocker, QSize, Qt
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
@@ -31,11 +31,13 @@ from src.artboard_cutter_core.overlap_marks import (
     mark_length_mm,
     raster_mark_ranges,
 )
+from src.artboard_cutter_core.picture_quality import LOW_DPI, lowest_picture
 from src.artboard_cutter_core.raster_export import (
     choose_safe_raster_dpi,
     render_dimensions,
 )
 from src.artboard_cutter_core.settings import EXPORT_PRESET_FIELDS
+from src.artboard_cutter_core.sizing import finished_size, in_proportion
 from src.artboard_cutter_core.units import mm_to_pt
 from src.artboard_cutter_core.workflow import PendingExportJob
 
@@ -53,7 +55,9 @@ from .controls import (
     line,
     row,
 )
+from .issues import IssueList
 from .pieces import PieceInspector
+from .style import icon
 
 EDIT_FIELDS = ("crop", "cuts", "panel_widths", "height_mm", "pending_panel_count", "raster_export_format",
                "preserve_vectors", "vector_fit_mode", *EXPORT_PRESET_FIELDS)
@@ -147,7 +151,7 @@ class Editor:
         self.pages = QStackedWidget()
         self.page_tabs = QButtonGroup(self)
         tabs = box(margins=(4, 0, 4, 0), spacing=3)
-        for i, name in enumerate(("Layout", "Output", "Pieces")):
+        for i, name in enumerate(("Layout", "Output", "Pieces", "Warnings")):
             tab = self.button(name, f"Show {name.lower()} settings", partial(self.pages.setCurrentIndex, i),
                               kind="tab")
             tab.setCheckable(True)
@@ -162,6 +166,12 @@ class Editor:
         color_row = row(label("Artwork color"), None, self.artwork_color)
         color_row.layout().setContentsMargins(8, 7, 17, 6)
         panel.layout().addWidget(color_row)
+        self.picture_quality = label("", "text")
+        self.picture_quality.setAccessibleName("Picture quality at the printed size")
+        self.picture_row = row(label("Picture quality"), None, self.picture_quality)
+        self.picture_row.layout().setContentsMargins(8, 0, 17, 6)
+        self.picture_row.hide()
+        panel.layout().addWidget(self.picture_row)
         panel.layout().addWidget(self.pages, 1)
         self.pages.currentChanged.connect(lambda i: self.page_tabs.button(i).setChecked(True))
         form = self._inspector_page()
@@ -176,7 +186,7 @@ class Editor:
         self.total.textChanged.connect(self._scale_width)
         self.total.editingFinished.connect(self._commit)
         self.height_edit = self._field("height_mm")
-        vertical.addWidget(row(above("Total width", self.total), above("Height", self.height_edit), spacing=12))
+        vertical.addWidget(self.size_row(self.total, self.height_edit))
         self.count = Count()
         self.count.setAccessibleName("Number of equal panels")
         self.count.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -292,20 +302,77 @@ class Editor:
         self.piece_list.setAccessibleName("Print pieces including bleed and overlap")
         self.piece_list.setUniformItemSizes(True)
         self.pages.addWidget(self.piece_list)
+        form = self._inspector_page()
+        self.no_issues = label("Nothing to warn about.", "sub")
+        form.addWidget(self.no_issues)
+        self.issue_list = IssueList(self, lambda: [self.active])
+        form.addWidget(self.issue_list)
+        form.addStretch()
         self.piece_list.currentRowChanged.connect(self.drawer.proofs._pick)
         self.canvas.previewChanged.connect(self._refresh_pieces)
         self.canvas.proofChanged.connect(self._select_piece)
         self.pages.currentChanged.connect(self._refresh_pieces)
         return panel
 
+    def size_row(self, width, height):
+        """The two sides with the chain between them, as in Illustrator."""
+        chain = self.button("", "", self._toggle_shape)
+        chain.setAccessibleName("Keep proportions")
+        chain.setCheckable(True)
+        chain.setFixedSize(26, 32)
+        chain.setIconSize(QSize(16, 16))
+        self.chains.append(chain)
+        sides = row(above("Total width", width), chain, above("Height", height), spacing=4)
+        sides.layout().setAlignment(chain, Qt.AlignmentFlag.AlignBottom)
+        return sides
+
+    def _toggle_shape(self):
+        self.keep_shape = not self.keep_shape
+        self.show_shape()
+
+    def show_shape(self):
+        for chain in self.chains:
+            chain.setChecked(self.keep_shape)
+            chain.setIcon(icon("link" if self.keep_shape else "unlink", self.colors["accent" if self.keep_shape else "sub"]))
+            chain.setToolTip("Proportions are kept. Type one side and the other follows.\nClick to size each side on its own."
+                             if self.keep_shape else
+                             "Each side has its own size.\nClick to keep the proportions when you type one side.")
+
+    def _kept_size(self):
+        """(size, bleed) from before the side that is being typed, or None when the other side doesn't follow it."""
+        if not self.keep_shape or self.profile.cuts:
+            return None
+        try:
+            before = replace(self.profile, **self.history[self.active].committed)
+            size = finished_size(before)
+            return (size, before.active_bleed_mm) if size else None
+        except ValueError:
+            return None
+
     def show_colors(self, colors):
         self.artwork_color.setText(colors.label if colors else "Unknown")
         self.artwork_color.setToolTip(colors.details if colors else "The color mode of this file could not be read.")
-        style = "warning" if colors and colors.mixed else "text"
-        if self.artwork_color.objectName() != style:
-            self.artwork_color.setObjectName(style)
-            self.artwork_color.style().unpolish(self.artwork_color)
-            self.artwork_color.style().polish(self.artwork_color)
+        self._mark(self.artwork_color, bool(colors and colors.mixed))
+
+    def show_pictures(self, sx, sy):
+        """How sharp the artwork's weakest picture is at this size."""
+        low = lowest_picture(self.canvas.cache.pictures.get(self.active, ()), sx, sy, self.profile.crop)
+        self.picture_row.setVisible(bool(low))
+        if not low:
+            return
+        self.picture_quality.setText(f"{low.label}, blurry" if low.blurry else low.label)
+        self.picture_quality.setToolTip(
+            f"The picture with the fewest pixels prints {low.width_mm:.0f} × {low.height_mm:.0f} mm at {low.label}.\n"
+            f"Below {LOW_DPI} dpi a picture looks blurry on a wall. Text and shapes stay sharp at any size.")
+        self._mark(self.picture_quality, any("blurry" in issue.code for issue in self.live_issues()))
+
+    @staticmethod
+    def _mark(widget, warning):
+        style = "warning" if warning else "text"
+        if widget.objectName() != style:
+            widget.setObjectName(style)
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
 
     def _select_piece(self, index):
         if self.pages.currentIndex() == 2:
@@ -428,14 +495,43 @@ class Editor:
             scaled[-1] = total - sum(scaled[:-1])
             if not all(0 < v < float("inf") for v in scaled):
                 raise ValueError
+            kept = self._kept_size()
+            height = in_proportion(*kept, width=total)[1] if kept else None
         except (ValueError, OverflowError):
             self.invalid_totals[self.active] = text
             self._refresh()
             return
         self.invalid_totals.pop(self.active, None)
         self.profile.panel_widths = format_panel_widths(scaled)
+        if height is not None:
+            self.profile.height_mm = str(height).removesuffix(".0")
+            with QSignalBlocker(self.height_edit):
+                self._show_number(self.height_edit, "height_mm")
         self._show_widths(update_total=False)
         self._refresh(edited=True)
+
+    def _scale_height(self):
+        """The height was typed, so the panels follow it when the proportions are kept."""
+        kept = self._kept_size()
+        if not kept:
+            return
+        try:
+            height = float(self.profile.height_mm)
+            if not 0 < height < float("inf"):
+                raise ValueError
+        except ValueError:
+            return  # the height itself is reported
+        try:
+            total = in_proportion(*kept, height=height)[0]
+        except ValueError:
+            self.invalid_totals[self.active] = self.total.text()
+            return
+        widths = parse_widths_list(self.history[self.active].committed["panel_widths"])
+        scaled = [w / kept[0][0] * total for w in widths]
+        scaled[-1] = total - sum(scaled[:-1])
+        self.invalid_totals.pop(self.active, None)
+        self.profile.panel_widths = format_panel_widths(scaled)
+        self._show_widths()
 
     def _remember_layout(self):
         p = self.profile
@@ -518,11 +614,22 @@ class Editor:
             if value == shown:
                 value = exact
         setattr(self.profile, name, value)
+        if name == "height_mm":
+            self._scale_height()
         if name == "icc_mode":
             self._show_mode()
         self._refresh(edited=True)
         if commit:
             self._commit()
+
+    def _show_number(self, control, name):
+        value = getattr(self.profile, name)
+        try:
+            shown = format_panel_label(float(value)) if value.strip() else ""
+        except (ValueError, OverflowError):
+            shown = value
+        control.setText(shown)
+        self._original_numbers[name] = shown, value
 
     def _sync(self, edited=False):
         self._syncing = True
@@ -533,13 +640,7 @@ class Editor:
             self._original_numbers = {}
             for control, name in ((self.height_edit, "height_mm"), (self.overlap, "overlap_mm"),
                                   (self.bleed, "bleed_mm")):
-                value = getattr(p, name)
-                try:
-                    shown = format_panel_label(float(value)) if value.strip() else ""
-                except (ValueError, OverflowError):
-                    shown = value
-                control.setText(shown)
-                self._original_numbers[name] = shown, value
+                self._show_number(control, name)
             self.methods.buttons()[int(p.overlap_mode.strip().lower().startswith("left"))].setChecked(True)
             self.bleed_switch.setChecked(p.bleed_on)
             self.mark_toggle.setChecked(p.overlap_marks)
@@ -564,7 +665,7 @@ class Editor:
         self.profile_row.setVisible(not lossless and self.icc.currentText() != "Off")
         self.intent_row.setVisible(not lossless and self.icc.currentText() == "Convert")
 
-    def _refresh(self, edited=False):
+    def _refresh(self, edited=False, keep_message=False):
         p = self.profile
         if edited:
             p.mark_edited()
@@ -580,6 +681,8 @@ class Editor:
         self.show_legend(p.bleed_on)
         self.mark_rule.setVisible(bool(p.cuts))
         self._valid = False
+        self._feedback_warns = False
+        self.check_issues()
         self._syncing = True
         try:
             if self.active in self.invalid_totals:
@@ -590,28 +693,36 @@ class Editor:
             if options.overlap_marks:
                 self.opacity.setValue(options.overlap_mark_opacity)
             self.canvas.set_layout(options)
-            warning = mark_feedback(options, self.canvas)
-            self.canvas.show_marks = not warning or bool(self.canvas._ticks)
+            marks = mark_feedback(options, self.canvas)
+            self.canvas.show_marks = not marks or bool(self.canvas._ticks)
             detail = f"{format_panel_label(self.canvas.page_w)} × {format_panel_label(self.canvas.page_h)} mm"
             extra = "   ·   Including bleed" if options.bleed_mm else ""
             if p.original_width_mm and p.original_height_mm:
                 sx, sy, stretch = artwork_scale(options.widths_mm, options.height_mm, options.bleed_mm,
                                                 *p.artwork_size_mm)
                 extra += f"   ·   X {sx:.1%}   Y {sy:.1%}" if stretch else f"   ·   Scale {sx:.1%}"
-                if stretch and not warning:
-                    warning = f"Artwork will stretch   ·   X {sx:.1%}   Y {sy:.1%}"
+                self.show_pictures(sx, sy)
             finished = f"{format_panel_label(sum(options.widths_mm))} × {format_panel_label(options.height_mm)} mm"
             cropped = "   ·   Cropped" if p.crop else ""
             self.dimensions.set_value(f"{finished} finished{cropped}", finished, tooltip=detail + extra)
             self._valid = True
-            self._feedback = warning
+            issues = self.live_issues()
+            self._feedback = marks
+            self._feedback_warns = any(issue.code == "marks" for issue in issues)
             if p.pending_panel_count is not None:
                 self._feedback = "Apply the new panel count with Set or Enter."
-            elif options.overlap_marks and not warning:
+                self._feedback_warns = True
+            elif issues and not self._feedback_warns:
+                self._feedback = f"{issues[0].title}   ·   See Warnings in the artboard settings"
+                self._feedback_warns = True
+            elif marks:
+                pass
+            elif options.overlap_marks:
                 length = format_panel_label(mark_length_mm(options.bleed_mm))
                 self._feedback = f"Overlap marks   ·   {length} mm at {options.overlap_mark_opacity}%"
-            elif not p.bleed_on and not warning:
+            elif not p.bleed_on:
                 self._feedback = "Bleed and overlap are off for this artwork."
+                self._feedback_warns = True
         except (ValueError, OverflowError) as exc:
             self._feedback = str(exc)
             if "could not convert" in self._feedback:
@@ -619,7 +730,8 @@ class Editor:
             self.dimensions.set_value("Showing last valid layout" if self.canvas.options else "Check dimensions")
         finally:
             self._syncing = False
-        self._restore_status()
+        if not (keep_message and self._message_token.isActive()):
+            self._restore_status()
         self._enable()
 
     def drafts_ready(self, keys=None, *, counts=False):

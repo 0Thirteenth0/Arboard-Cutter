@@ -36,6 +36,8 @@ for name, theme in THEMES.items():
     palette["over"] = "#abdaff" if theme.is_dark else colors["accent_hover"]
 
 PATHS = {
+    "link": "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
+    "unlink": "M15 15l4-4a4 4 0 0 0-6-6l-1 1M9 9l-4 4a4 4 0 0 0 6 6l1-1M3 3l18 18",
     "grid": "M5 5h.1M12 5h.1M19 5h.1M5 12h.1M12 12h.1M19 12h.1M5 19h.1M12 19h.1M19 19h.1",
     "snap": "M4 4h5v10a3 3 0 0 0 6 0V4h5v10a8 8 0 0 1-16 0ZM4 9h5M15 9h5",
     "map": "M3 5h18v14H3ZM7 8h7v6H7ZM16 15h2",

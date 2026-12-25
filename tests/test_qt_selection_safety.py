@@ -33,8 +33,6 @@ class SelectionSafetyTests(DesktopCase):
         self.wait()
         self.assertEqual(sorted(p.name for p in self.out.iterdir()),
                          ["Hall_1.jpg", "Hall_2.jpg", "Wall_1.pdf", "Wall_2.pdf"])
-        self.assertIn("1 × Lossless PDF", self.messages[-1][1])
-        self.assertIn("1 × JPG", self.messages[-1][1])
         w.tree.select_key(c)
         self.wait()
         w.mode.setCurrentText("TIFF")

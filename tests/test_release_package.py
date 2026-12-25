@@ -23,6 +23,8 @@ class ReleasePackageTests(unittest.TestCase):
             self.assertIn("src/artboard_cutter_core/lossless_png.py", names)
             self.assertIn("tests/test_release_package.py", names)
             self.assertIn("src/artboard_cutter_ui/window.py", names)
+            for part in ("tick.svg", "look/icons/crop.svg", "look/icons/LICENSE", "look/fonts/Barlow-Regular.ttf", "look/fonts/OFL.txt"):
+                self.assertIn(f"src/artboard_cutter_desk/{part}", names)
             self.assertIn("src/artboard_cutter_ui/render_process.py", names)
             self.assertIn("tests/test_qt_renderer.py", names)
             self.assertIn("tests/tk_reference.py", names)

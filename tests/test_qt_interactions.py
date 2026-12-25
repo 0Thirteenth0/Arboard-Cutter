@@ -272,15 +272,16 @@ class StudioInteractions(DesktopCase):
             self.assertFalse(w.run.isEnabled())
             wait_for_result()
             w.set_directory(Path(out))
-            w.confirm = lambda title, text: self.messages.append((title, text)) or title == "Export preflight"
+            w.confirm = lambda title, text: self.messages.append((title, text))
             w.run.click()
             self.assertFalse(w.inspector.isEnabled())
             wait_for_result()
             self.assertEqual(sorted(p.name for p in Path(out).iterdir()),
                              [f"Harbor_{i}.pdf" for i in range(1, 4)])
             self.assertIn("Verified", w.status.toolTip())
+            self.assertFalse(self.messages)
             files = {p: p.read_bytes() for p in Path(out).iterdir()}
             w.run.click()
             wait_for_result()
-            self.assertEqual(self.messages[-1][0], "Approve file changes?")
+            self.assertEqual(self.messages[-1][0], "Replace existing files?")
             self.assertEqual(files, {p: p.read_bytes() for p in Path(out).iterdir()})

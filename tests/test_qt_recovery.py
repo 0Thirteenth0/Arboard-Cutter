@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QMessageBox
 
 from src.artboard_cutter_core.errors import ExportCancelled
 from src.artboard_cutter_core.export import process_file
@@ -16,6 +17,7 @@ from src.artboard_cutter_core.jobs import (
 )
 from src.artboard_cutter_core.recovery import SnapshotLock, new_snapshot_path
 from src.artboard_cutter_core.settings import load_settings
+from src.artboard_cutter_ui.session import RECOVER
 from tests.qt_case import DesktopCase
 
 
@@ -66,6 +68,13 @@ class RecoveryTests(DesktopCase):
         self.assertTrue(previous.exists())
         SnapshotLock(previous).close()
 
+    def test_enter_keeps_unsaved_work(self):
+        chosen = []
+        with patch.object(QMessageBox, "exec", lambda dialog: chosen.append(dialog.standardButton(dialog.defaultButton()))):
+            for title in (RECOVER, "Replace current queue?"):
+                type(self.w).message(self.w, title, "Text", question=True)
+        self.assertEqual(chosen, [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No])
+
     def test_recovery_distinguishes_declined_startup_artwork_from_discard(self):
         w = self.w
         old = default_recovery_job_path()
@@ -108,6 +117,7 @@ class RecoveryTests(DesktopCase):
         self.assertEqual(observed, [(["Pending", "Pending", "Ready"], str(self.out))])
         self.assertEqual([p.output_status for p in items], ["Done", "Done", "Ready"])
         w.close()
+        self.wait(lambda: w._closed)  # closing waits for work that is still running
         self.assertFalse(w.session.path.exists())
 
     def test_initial_checkpoint_failure_blocks_all_writes_and_leaves_queue_editable(self):
@@ -163,6 +173,7 @@ class RecoveryTests(DesktopCase):
         self.assertEqual((self.out / "Wall_1.pdf").read_bytes(), original)
         self.assertTrue(all(p.output_status == "Done" for p in restored.profiles.values()))
         restored.close()
+        self.wait(lambda: restored._closed)  # closing waits for work that is still running
         self.assertFalse(w.session.path.exists())
 
     def test_failed_close_checkpoint_keeps_window_and_previous_snapshot(self):

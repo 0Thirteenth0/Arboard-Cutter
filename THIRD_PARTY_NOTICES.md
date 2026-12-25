@@ -24,6 +24,8 @@ Some upstream notices cover optional codecs that the application does not use.
 | tifffile | 2026.7.31 | BSD-3-Clause; [source](https://pypi.org/project/tifffile/2026.7.31/#files) |
 | imagecodecs | 2026.6.26 | BSD-3-Clause and codec-specific terms; [source](https://pypi.org/project/imagecodecs/2026.6.26/#files) |
 | CPython | See `python` in `licenses/manifest.json` | PSF and bundled-library notices. [Source releases](https://www.python.org/downloads/source/) |
+| Barlow typeface | Bundled in `src/artboard_cutter_desk/look/fonts` | SIL Open Font License 1.1; [source](https://github.com/jpt/barlow). See `licenses/Barlow/OFL.txt`. |
+| Phosphor Icons | Bundled in `src/artboard_cutter_desk/look/icons` | MIT; [source](https://github.com/phosphor-icons/core). See `licenses/Phosphor Icons/LICENSE`. |
 | PyInstaller bootloader/runtime | 6.22.0 | GPL with bootloader distribution exception; [source](https://pypi.org/project/pyinstaller/6.22.0/#files) |
 
 ## Corresponding source and rebuilding

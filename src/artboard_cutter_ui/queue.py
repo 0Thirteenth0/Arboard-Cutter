@@ -253,6 +253,42 @@ class ArtworkTree(QTreeWidget):
             self.edits.emit()
         return added
 
+    def rebuild(self, rows):
+        """Show these rows, [(key, or None for a new one, profile)], in this order. The current row and the ticks stay."""
+        current, place = self.currentItem(), self.verticalScrollBar().value()
+        current = self.children(current)[0] if current is not None else None
+        closed = {path for path, root in self.groups.items() if root.childCount() and not root.isExpanded()}
+        pages = defaultdict(int)
+        for _key, p in rows:
+            pages[Path(p.file_path)] += 1
+        with QSignalBlocker(self):
+            for known in (self.items, self.profiles, self.groups, self.checked, self.retryable):
+                known.clear()
+            self.clear()
+            for key, p in rows:
+                key, path = key or str(next(self._next)), Path(p.file_path)
+                root = self.groups.get(path)
+                if root is None and pages[path] > 1:
+                    root = QTreeWidgetItem(self, [path.name])
+                    root.setToolTip(0, str(path))
+                    root.setExpanded(path not in closed)
+                item = QTreeWidgetItem(self if root is None else root)
+                item.setData(0, KEY, key)
+                self.items[key], self.profiles[key] = item, p
+                if p.selected:
+                    self.checked.add(key)
+                item.setCheckState(0, CHECKED if p.selected else CLEAR)
+                self.refresh(key)
+                if path not in self.groups:
+                    self._add_root(path, root or item)
+            for root in self.groups.values():
+                if root.childCount():
+                    self._group_state(root)
+            if current in self.items:
+                self.setCurrentItem(self.items[current])
+            self.verticalScrollBar().setValue(place)
+        self.edits.emit()
+
     def _add_root(self, path, root):
         if path.suffix.lower() == ".ai":
             root.setText(4, "Get names")

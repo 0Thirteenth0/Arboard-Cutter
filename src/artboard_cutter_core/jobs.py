@@ -9,12 +9,13 @@ from dataclasses import asdict, fields
 from pathlib import Path
 
 from .color_management import ICC_MODES, RENDERING_INTENTS, normalize_icc_mode
+from .concurrency import replace_file
 from .crop import check_crop
 from .cuts import Cuts
 from .layout import panel_width_tokens
 from .modes import is_pdf_preserve_mode
 from .output_io import FileRevision, OutputPlan, protect_sources
-from .profiles import ArtworkProfile
+from .profiles import ArtworkProfile, validate_output_name
 from .settings import default_app_data_dir
 
 JOB_FILE_VERSION = 4
@@ -122,8 +123,9 @@ def save_job(
             json.dump(payload, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
-        plan.check_unchanged()
-        os.replace(temp_path, job_path)
+        # The window waits for a recovery copy when it closes, and the next edit makes another.
+        patience = 1 if output_dir is None else 6
+        replace_file(temp_path, job_path, patience=patience, check=plan.check_unchanged)
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
@@ -218,6 +220,14 @@ def _load_profiles(payload: dict) -> list[ArtworkProfile]:
                     raise ValueError("Two-dimensional cuts require a version 3 job.")
                 values["cuts"] = Cuts.from_job(values["cuts"])
             values["crop"] = check_crop(values.get("crop"))
+            names = values.get("panel_names") or ()
+            if not isinstance(names, (list, tuple)) or not all(isinstance(name, str) for name in names):
+                raise TypeError("panel_names must be a list of text")
+            values["panel_names"] = tuple(validate_output_name(name) for name in names)
+            dismissed = values.get("dismissed") or ()
+            if not isinstance(dismissed, (list, tuple)) or not all(isinstance(code, str) for code in dismissed):
+                raise TypeError("dismissed must be a list of text")
+            values["dismissed"] = tuple(dismissed)
             profile = ArtworkProfile(**values)
             for field_name in _PROFILE_STRING_FIELDS:
                 if not isinstance(getattr(profile, field_name), str):

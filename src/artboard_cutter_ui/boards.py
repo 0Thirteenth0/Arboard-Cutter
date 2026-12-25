@@ -14,6 +14,7 @@ from src.artboard_cutter_core.cuts import build_layout
 from src.artboard_cutter_core.layout import format_panel_label, parse_widths_list
 
 from .cut_canvas import draw_sheets
+from .glow import REACH
 from .workspace import Alignment
 
 
@@ -93,6 +94,8 @@ class BoardScene:
         self.active = None
         self.boards = {}
         self.rects = {}
+        self.levels = {}  # {artboard: "warning" or "severe"}
+        self.exported = frozenset()  # artboards that didn't change since they were exported
         self.width = self.height = 1.
         self.gap = 0.
         self.revision = 0
@@ -102,6 +105,10 @@ class BoardScene:
     @property
     def multi(self):
         return len(self.boards) > 1
+
+    def glow(self, key):
+        """A warning comes first, also after an export."""
+        return self.levels.get(key) or ("done" if key in self.exported else "regular")
 
     def sync(self, profiles):
         self.profiles = profiles
@@ -235,7 +242,7 @@ class BoardScene:
         if not self.multi:
             return {}
         scale, center = canvas.scale, canvas._center() + canvas.pan
-        viewport = (area or QRectF(canvas.rect())).adjusted(-6, -8, 6, 30)
+        viewport = (area or QRectF(canvas.rect())).adjusted(-REACH, -REACH, REACH, 30)
         visible = {key: self.rect(key, scale, center) for key in self.intersecting(canvas, viewport)}
         if self.active in visible:
             visible[self.active] = visible.pop(self.active)
@@ -263,16 +270,35 @@ class BoardScene:
                     return key, "name"
         return None
 
-    def draw(self, canvas, painter, visible, *, moving=False):
+    @staticmethod
+    def _label_font(canvas, painter):
+        font = QFont(canvas.font())
+        font.setPixelSize(12)
+        painter.setFont(font)
+        return painter.fontMetrics()
+
+    def draw_labels(self, canvas, painter, visible, dirty):
+        metrics, scale, highlighted = self._label_font(canvas, painter), canvas.scale, canvas.highlighted_boards
+        for key, box in visible.items():
+            header = self.header(box, scale)
+            if not header.isEmpty() and dirty.intersects(header.toAlignedRect()):
+                self._label(painter, metrics, header, self.profiles[key], self.boards[key], key in highlighted)
+
+    def draw(self, canvas, painter, visible, *, moving=False, dirty=None, everything=True):
+        """dirty is the only part of the canvas that is painted, if not all of it. Glows and labels are only drawn with everything."""
         cache = canvas.cache
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not moving)
-        font = QFont("Segoe UI")
-        font.setPixelSize(12)
-        painter.setFont(font)
-        metrics = painter.fontMetrics()
+        metrics = self._label_font(canvas, painter)
         scale = canvas.scale
         highlighted = canvas.kept_boards if moving else canvas.highlighted_boards
+        if dirty is not None:
+            visible = {key: box for key, box in visible.items()
+                       if dirty.intersects(box.adjusted(-REACH, -30, REACH, REACH).toAlignedRect())}
+        touched = lambda box: dirty is None or dirty.intersects(box.toAlignedRect())
+        first, allowed = canvas.effects.chosen(), canvas.effects.allowed
+        for key, box in sorted(visible.items(), key=lambda item: item[0] in self.levels) if everything else ():  # warnings over the others
+            canvas.effects.draw(painter, key, box, self.glow(key), key in first, key in highlighted, allowed)
         for key, box in visible.items():
             b, profile = self.boards[key], self.profiles[key]
             current = key == self.active
@@ -281,7 +307,7 @@ class BoardScene:
             if box.width() >= 56 and box.height() >= 30:
                 painter.fillRect(box.adjusted(1, 3, 2, 4), QColor(0, 0, 0, 48))
                 painter.fillRect(box.adjusted(0, 1, 1, 2), QColor(0, 0, 0, 67))
-            if not header.isEmpty():
+            if everything and not header.isEmpty() and touched(header):
                 self._label(painter, metrics, header, profile, b, selected)
             if selected:
                 painter.setPen(QPen(QColor("#80cdff"), 2))
@@ -291,13 +317,15 @@ class BoardScene:
                 painter.drawRect(box.adjusted(-1, -1, 1, 1))
             if current and canvas.options and not canvas.image.isNull():
                 continue
+            if not touched(box):
+                continue
             thumb = cache.thumbnail(key)
             if not moving and max(box.width(), box.height()) > cache.edge:
                 thumb = cache.details[key][0] if key in cache.details else cache.refined.get(key) or thumb
             if thumb is None:
-                painter.fillRect(box, QColor("#344151"))
+                painter.fillRect(box, QColor("#3c3c3c"))
                 if box.width() > 66 and box.height() > 20:
-                    painter.setPen(QColor("#ebf2ff"))
+                    painter.setPen(QColor("#ededed"))
                     painter.drawText(box, Qt.AlignmentFlag.AlignCenter,
                                      "Unavailable" if key in cache.failed else "Loading…")
                 continue
@@ -320,7 +348,7 @@ class BoardScene:
 
     @staticmethod
     def _label(p, metrics, rect, profile, board, selected):
-        p.setPen(QColor("#8bdaff" if selected else "#f0f5ff"))
+        p.setPen(QColor("#8bdaff" if selected else "#ededed"))
         text = rect.adjusted(0, 0, -1, 0)
         name = profile.file_name
         if text.width() > metrics.horizontalAdvance(name + board.dimensions) + 24:
