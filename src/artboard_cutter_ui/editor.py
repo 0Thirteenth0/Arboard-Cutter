@@ -658,6 +658,8 @@ class Editor:
             self.restored.clear()
             state.committed = current
             if key == self.active:
+                for field in self.findChildren(Field):
+                    field.settle()
                 self._enable()
 
     def _history(self, direction):
@@ -687,5 +689,4 @@ class Editor:
             self.invalid_totals.pop(self.active, None)
             self._sync(edited=True)
             self._commit()
-            self.canvas.fit()
 

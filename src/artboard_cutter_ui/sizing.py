@@ -275,16 +275,16 @@ class SizeActions:
         apart = not overlapping(scene.rects)
         for key in keys:
             self.tree.refresh(key)
-        scene.update_boards(keys)
+        with self.canvas.still():
+            scene.update_boards(keys)
         if self.active in keys:
             self._sync(edited=True)
         else:
             self.schedule_recovery()
             self._enable()
-        self.canvas._bound_pan()
         self.canvas.update()
         if apart and overlapping(scene.rects):
-            self.canvas.arrange()
+            self.canvas.arrange(stay=True)
             return True
         return False
 

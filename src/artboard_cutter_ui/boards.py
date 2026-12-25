@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, field
 from itertools import accumulate
 
-from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
+from PySide6.QtCore import QLineF, QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 
 from src.artboard_cutter_core.batch import validate_profile
@@ -96,6 +96,8 @@ class BoardScene:
         self.width = self.height = 1.
         self.gap = 0.
         self.revision = 0
+        self.columns = None  # of the grid, kept when only a size changes
+        self.held = {}  # {artboard: its corner} since one was removed, those that undo can bring back included
 
     @property
     def multi(self):
@@ -105,7 +107,21 @@ class BoardScene:
         self.profiles = profiles
         if self.boards.keys() == profiles.keys():
             return
+        self._hold(profiles)
         self.boards = {k: self.boards.get(k) or Board.from_profile(p) for k, p in profiles.items()}
+        self.arrange()
+
+    def _hold(self, profiles):
+        """After a removal the others keep their places, and undo puts it back in its own."""
+        self.columns = None
+        spots = {k: r.topLeft() for k, r in self.rects.items()}
+        by = next((spots[k] - self.held[k] for k in spots if k in self.held), QPointF())
+        spots = {**{k: spot + by for k, spot in self.held.items()}, **spots}
+        self.held = spots if profiles.keys() <= spots.keys() else {}
+
+    def rearrange(self):
+        """Put them in a fresh grid."""
+        self.columns, self.held = None, {}
         self.arrange()
 
     def update_active(self, opts, panels):
@@ -150,9 +166,19 @@ class BoardScene:
                     x += gap_x + w
             self.recenter()
             return
+        if self.boards.keys() <= self.held.keys():
+            self.rects.update({key: QRectF(self.held[key], QSizeF(w, h)) for key, w, h in sizes})
+            if not overlapping(self.rects):
+                bounds = self.bounds()
+                self.width, self.height = bounds.width(), bounds.height()
+                for rect in self.rects.values():
+                    rect.translate(-bounds.center())
+                return
+            self.held = {}
+            self.rects.clear()
         ideal = round(math.sqrt(n * 1.8 * (avg_h + self.gap) / (avg_w + gap_x)))
         best = math.inf
-        for cols in sorted({1, n, *(max(1, min(n, ideal + i)) for i in range(-2, 3))}):
+        for cols in [self.columns] if self.columns else sorted({1, n, *(max(1, min(n, ideal + i)) for i in range(-2, 3))}):
             rows = [sizes[i:i + cols] for i in range(0, n, cols)]
             widths = [sum(w for _, w, _ in row) + gap_x * (len(row)-1) for row in rows]
             heights = [max(h for _, _, h in row) for row in rows]
@@ -160,8 +186,9 @@ class BoardScene:
             score = max(w / 1.8, h)
             if score < best:
                 best = score
-                layout = rows, widths, heights
+                layout, columns = (rows, widths, heights), cols
                 self.width, self.height = w, h
+        self.columns = columns
         y = -self.height / 2
         for row, width, height in zip(*layout, strict=True):
             x = -width / 2

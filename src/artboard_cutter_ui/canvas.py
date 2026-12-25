@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left
+from contextlib import contextmanager
 from itertools import pairwise
 
 from PySide6.QtCore import (
@@ -86,6 +87,7 @@ class Canvas(QWidget):
         self.can_move = True
         self.zoom = 1.0
         self.pan = QPointF()
+        self._view_kept = 1., {}  # the scale, and where each artboard was before the last edit. Undo can bring the only one back
         self.snap = True
         self.grid = False
         self.hand = False
@@ -161,7 +163,7 @@ class Canvas(QWidget):
         self._ticks = None
         self.image = QImage()
         self.message = message
-        if not self.scene.multi:
+        if not self.scene.boards and not self.scene.multi:
             self.fit()
         else:
             self.update()
@@ -177,6 +179,10 @@ class Canvas(QWidget):
 
     def set_layout(self, options):
         self._stop_motion()
+        with self.still():
+            self._set_layout(options)
+
+    def _set_layout(self, options):
         self.panels, self.page_w, _ = build_layout(
             options.widths_mm, options.height_mm, options.bleed_mm, options.overlap_mm, options.overlap_mode,
             options.cuts)
@@ -190,7 +196,6 @@ class Canvas(QWidget):
         self.page_h = options.height_mm + 2 * options.bleed_mm
         self.seams = [] if options.cuts else [panel.content_right for panel in self.panels[:-1]]
         self._ticks = None
-        self._bound_pan()
         self.previewChanged.emit()
         self.update()
 
@@ -248,6 +253,41 @@ class Canvas(QWidget):
             return near
         return None
 
+    def _corners(self):
+        """{artboard: the place of its top left corner on screen}"""
+        scene, scale, middle = self.scene, self.scale, self._center() + self.pan
+        if scene.rects:
+            return {key: middle + rect.topLeft() * scale for key, rect in scene.rects.items()}
+        return {key: middle - QPointF(self.page_w, self.page_h) * scale / 2 for key in scene.boards}
+
+    @contextmanager
+    def still(self):
+        """Artboards come, go or change size, and the view neither zooms nor moves. Only the wheel, a pan or Fit does that."""
+        if self.scene.boards or self.scene.multi:
+            self._view_kept = self.scale, self._corners()
+        scale, before = self._view_kept
+        yield
+        if not self.scene.multi and len(self.scene.boards) == 1 and self.options is None:
+            board, = self.scene.boards.values()
+            if board.valid:
+                self.page_w, self.page_h = board.width, board.height
+        after = self._corners()
+        both = [key for key in before if key in after]
+        if not both:
+            return
+        seen = QRectF(self.rect())
+        key = next((k for k in (self.scene.active, *both) if k in both and seen.contains(before[k])), both[0])
+        self.zoom *= scale / self.scale
+        self.pan += before[key] - self._corners()[key]
+        self.zoomChanged.emit(self.zoom)
+        self.update()
+
+    def reveal(self, keys):
+        """Show everything when none of these new artboards is in sight."""
+        scene, seen, middle = self.scene, QRectF(self.rect()), self._center() + self.pan
+        if not any(seen.contains(scene.rect(k, self.scale, middle).center()) for k in keys if k in scene.rects):
+            self.fit()
+
     def fit(self):
         self._stop_motion()
         self._end_drag()
@@ -255,14 +295,18 @@ class Canvas(QWidget):
         self.zoomChanged.emit(self.zoom)
         self.update()
 
-    def arrange(self):
+    def arrange(self, *, stay=False):
         if not self.can_move or not self.scene.multi:
             return
         self._end_drag()
         for profile in self.scene.profiles.values():
             profile.canvas_position = None
-        self.scene.arrange()
-        self.fit()
+        if stay:
+            with self.still():
+                self.scene.rearrange()
+        else:
+            self.scene.rearrange()
+            self.fit()
         self.boardsMoved.emit()
 
     def focus_artboard(self, *, animate=False, selection=False):
@@ -316,7 +360,9 @@ class Canvas(QWidget):
         self.motion.start()
 
     def _limit_zoom(self, value):
-        return max(.01, min(value, 64.)) if self.scene.multi else max(.25, min(value, 8.))
+        # After an edit the view can be outside these already. It must not jump back then.
+        low, high = (.01, 64.) if self.scene.multi else (.25, 8.)
+        return max(min(low, self.zoom), min(value, max(high, self.zoom)))
 
     def smooth_zoom(self, factor, anchor=None):
         if self.cut_drag or self._drag or self._pan_origin or self._board_press:

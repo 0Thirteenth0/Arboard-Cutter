@@ -144,6 +144,14 @@ class Field(QLineEdit):
             return False
         return super().event(event)
 
+    def settle(self):
+        """What was typed is a layout change now, so from here on Ctrl+Z takes back the change."""
+        if self.isUndoAvailable() or self.isRedoAvailable():
+            cursor = self.cursorPosition()
+            with QSignalBlocker(self):
+                self.setText(self.text())
+            self.setCursorPosition(cursor)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "unit"):
@@ -291,7 +299,8 @@ class WidthEdit(Field):
     def display(self, value):
         self.history.clear()
         self.future.clear()
-        self._show(PanelWidthText.from_saved(value), 0)
+        if not (self.hasFocus() and value == self.value.exact):  # someone may be typing it
+            self._show(PanelWidthText.from_saved(value), 0)
 
     def _show(self, value, cursor):
         self.value = value
@@ -378,12 +387,17 @@ class WidthEdit(Field):
         self._show(updated, len(updated.display) - (len(old.display) - end))
 
     def event(self, event):
-        if event.type() == QEvent.Type.ShortcutOverride and (
-            event.matches(QKeySequence.StandardKey.Undo) or event.matches(QKeySequence.StandardKey.Redo)
-        ):
-            event.accept()
-            return True
+        if event.type() == QEvent.Type.ShortcutOverride:
+            undo, redo = map(event.matches, (QKeySequence.StandardKey.Undo, QKeySequence.StandardKey.Redo))
+            if undo or redo:
+                own = bool(self.history if undo else self.future)
+                event.setAccepted(own)  # otherwise the window undoes the layout change
+                return own
         return super().event(event)
+
+    def settle(self):
+        self.history.clear()
+        self.future.clear()
 
     def keyPressEvent(self, event):
         standard = QKeySequence.StandardKey

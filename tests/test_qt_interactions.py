@@ -55,6 +55,37 @@ class StudioInteractions(DesktopCase):
         w.redo.click()
         self.assertEqual(canvas.options.widths_mm, changed)
 
+    def test_undo_right_after_typing_takes_back_the_change_once(self):
+        """Ctrl+Z after Enter is the window's undo. The box's own undo would count as one more change."""
+        w = self.window
+        w.activateWindow()
+        for field in (w.total, w.widths.fields[0]):
+            before = validate(w.profile).widths_mm
+            field.setFocus()
+            field.selectAll()
+            QTest.keyClicks(field, "2400")
+            QTest.keyClick(field, Qt.Key.Key_Return)
+            self.app.processEvents()
+            self.assertNotEqual(validate(w.profile).widths_mm, before)
+            for _ in range(2):
+                QTest.keyClick(w.focusWidget(), Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+                self.app.processEvents()
+                self.assertEqual(validate(w.profile).widths_mm, before)
+
+    def test_a_refresh_while_typing_widths_leaves_the_cursor(self):
+        """Such as when a picture has loaded in the meantime."""
+        w = self.window
+        w.activateWindow()
+        w._toggle_list()
+        field, = w.widths.fields
+        field.setFocus()
+        field.selectAll()
+        with patch.object(field, "hasFocus", return_value=True):
+            for part in ("300 ", "+", " 300"):
+                QTest.keyClicks(field, part)
+                w._sync()
+        self.assertEqual(field.text(), "300 + 300")
+
     def test_wheel_keeps_the_same_artwork_point_under_the_pointer(self):
         canvas = self.canvas
         page = canvas.page_rect()
