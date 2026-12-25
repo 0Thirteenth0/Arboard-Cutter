@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, field
 from itertools import accumulate
 
-from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
+from PySide6.QtCore import QLineF, QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 
 from src.artboard_cutter_core.batch import validate_profile
@@ -14,6 +14,7 @@ from src.artboard_cutter_core.cuts import build_layout
 from src.artboard_cutter_core.layout import format_panel_label, parse_widths_list
 
 from .cut_canvas import draw_sheets
+from .glow import REACH
 from .workspace import Alignment
 
 
@@ -26,6 +27,7 @@ class BoardPress:
     origins: dict[str, QPointF] = field(default_factory=dict)
     box: QRectF | None = None
     hits: frozenset[str] = frozenset()
+    add: bool = False  # the box adds to the selection instead of replacing it
     alignment: Alignment | None = None
     outlines: dict[str, QRectF] = field(default_factory=dict)
 
@@ -56,7 +58,7 @@ class Board:
     def from_profile(cls, profile):
         try:
             widths = parse_widths_list(profile.panel_widths)
-            w, h, b = sum(widths), float(profile.height_mm), float(profile.bleed_mm or 0)
+            w, h, b = sum(widths), float(profile.height_mm), profile.active_bleed_mm if profile.bleed_mm else 0.0
             if (not widths or min(widths) <= 0 or min(w, h) <= 0 or b < 0
                     or not math.isfinite(w + h + 2 * b)):
                 raise ValueError
@@ -73,6 +75,17 @@ class Board:
                    tuple(accumulate(widths[:-1], initial=bleed))[1:], dims)
 
 
+def overlapping(rects):
+    """Whether any two artboards cover each other."""
+    active = []
+    for rect in sorted(rects.values(), key=QRectF.x):
+        active = [r for r in active if r.right() > rect.x()]
+        if any(r.intersects(rect) for r in active):
+            return True
+        active.append(rect)
+    return False
+
+
 class BoardScene:
     """Queue order, a common mm scale and a single camera for the whole job."""
 
@@ -81,19 +94,41 @@ class BoardScene:
         self.active = None
         self.boards = {}
         self.rects = {}
+        self.levels = {}  # {artboard: "warning" or "severe"}
+        self.exported = frozenset()  # artboards that didn't change since they were exported
         self.width = self.height = 1.
         self.gap = 0.
         self.revision = 0
+        self.columns = None  # of the grid, kept when only a size changes
+        self.held = {}  # {artboard: its corner} since one was removed, those that undo can bring back included
 
     @property
     def multi(self):
         return len(self.boards) > 1
 
+    def glow(self, key):
+        """A warning comes first, also after an export."""
+        return self.levels.get(key) or ("done" if key in self.exported else "regular")
+
     def sync(self, profiles):
         self.profiles = profiles
         if self.boards.keys() == profiles.keys():
             return
+        self._hold(profiles)
         self.boards = {k: self.boards.get(k) or Board.from_profile(p) for k, p in profiles.items()}
+        self.arrange()
+
+    def _hold(self, profiles):
+        """After a removal the others keep their places, and undo puts it back in its own."""
+        self.columns = None
+        spots = {k: r.topLeft() for k, r in self.rects.items()}
+        by = next((spots[k] - self.held[k] for k in spots if k in self.held), QPointF())
+        spots = {**{k: spot + by for k, spot in self.held.items()}, **spots}
+        self.held = spots if profiles.keys() <= spots.keys() else {}
+
+    def rearrange(self):
+        """Put them in a fresh grid."""
+        self.columns, self.held = None, {}
         self.arrange()
 
     def update_active(self, opts, panels):
@@ -106,6 +141,11 @@ class BoardScene:
         self.boards[self.active] = new
         if (old.width, old.height, old.valid) != (new.width, new.height, new.valid):
             self.arrange()
+
+    def update_boards(self, keys):
+        """Measure several artboards again after their size changed."""
+        self.boards.update({k: Board.from_profile(self.profiles[k]) for k in keys if k in self.boards})
+        self.arrange()
 
     def arrange(self):
         self.revision += 1
@@ -133,9 +173,19 @@ class BoardScene:
                     x += gap_x + w
             self.recenter()
             return
+        if self.boards.keys() <= self.held.keys():
+            self.rects.update({key: QRectF(self.held[key], QSizeF(w, h)) for key, w, h in sizes})
+            if not overlapping(self.rects):
+                bounds = self.bounds()
+                self.width, self.height = bounds.width(), bounds.height()
+                for rect in self.rects.values():
+                    rect.translate(-bounds.center())
+                return
+            self.held = {}
+            self.rects.clear()
         ideal = round(math.sqrt(n * 1.8 * (avg_h + self.gap) / (avg_w + gap_x)))
         best = math.inf
-        for cols in sorted({1, n, *(max(1, min(n, ideal + i)) for i in range(-2, 3))}):
+        for cols in [self.columns] if self.columns else sorted({1, n, *(max(1, min(n, ideal + i)) for i in range(-2, 3))}):
             rows = [sizes[i:i + cols] for i in range(0, n, cols)]
             widths = [sum(w for _, w, _ in row) + gap_x * (len(row)-1) for row in rows]
             heights = [max(h for _, _, h in row) for row in rows]
@@ -143,8 +193,9 @@ class BoardScene:
             score = max(w / 1.8, h)
             if score < best:
                 best = score
-                layout = rows, widths, heights
+                layout, columns = (rows, widths, heights), cols
                 self.width, self.height = w, h
+        self.columns = columns
         y = -self.height / 2
         for row, width, height in zip(*layout, strict=True):
             x = -width / 2
@@ -191,7 +242,7 @@ class BoardScene:
         if not self.multi:
             return {}
         scale, center = canvas.scale, canvas._center() + canvas.pan
-        viewport = (area or QRectF(canvas.rect())).adjusted(-6, -8, 6, 30)
+        viewport = (area or QRectF(canvas.rect())).adjusted(-REACH, -REACH, REACH, 30)
         visible = {key: self.rect(key, scale, center) for key in self.intersecting(canvas, viewport)}
         if self.active in visible:
             visible[self.active] = visible.pop(self.active)
@@ -219,16 +270,35 @@ class BoardScene:
                     return key, "name"
         return None
 
-    def draw(self, canvas, painter, visible, *, moving=False):
+    @staticmethod
+    def _label_font(canvas, painter):
+        font = QFont(canvas.font())
+        font.setPixelSize(12)
+        painter.setFont(font)
+        return painter.fontMetrics()
+
+    def draw_labels(self, canvas, painter, visible, dirty):
+        metrics, scale, highlighted = self._label_font(canvas, painter), canvas.scale, canvas.highlighted_boards
+        for key, box in visible.items():
+            header = self.header(box, scale)
+            if not header.isEmpty() and dirty.intersects(header.toAlignedRect()):
+                self._label(painter, metrics, header, self.profiles[key], self.boards[key], key in highlighted)
+
+    def draw(self, canvas, painter, visible, *, moving=False, dirty=None, everything=True):
+        """dirty is the only part of the canvas that is painted, if not all of it. Glows and labels are only drawn with everything."""
         cache = canvas.cache
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not moving)
-        font = QFont("Segoe UI")
-        font.setPixelSize(12)
-        painter.setFont(font)
-        metrics = painter.fontMetrics()
+        metrics = self._label_font(canvas, painter)
         scale = canvas.scale
-        highlighted = canvas.selected_boards if moving else canvas.highlighted_boards
+        highlighted = canvas.kept_boards if moving else canvas.highlighted_boards
+        if dirty is not None:
+            visible = {key: box for key, box in visible.items()
+                       if dirty.intersects(box.adjusted(-REACH, -30, REACH, REACH).toAlignedRect())}
+        touched = lambda box: dirty is None or dirty.intersects(box.toAlignedRect())
+        first, allowed = canvas.effects.chosen(), canvas.effects.allowed
+        for key, box in sorted(visible.items(), key=lambda item: item[0] in self.levels) if everything else ():  # warnings over the others
+            canvas.effects.draw(painter, key, box, self.glow(key), key in first, key in highlighted, allowed)
         for key, box in visible.items():
             b, profile = self.boards[key], self.profiles[key]
             current = key == self.active
@@ -237,7 +307,7 @@ class BoardScene:
             if box.width() >= 56 and box.height() >= 30:
                 painter.fillRect(box.adjusted(1, 3, 2, 4), QColor(0, 0, 0, 48))
                 painter.fillRect(box.adjusted(0, 1, 1, 2), QColor(0, 0, 0, 67))
-            if not header.isEmpty():
+            if everything and not header.isEmpty() and touched(header):
                 self._label(painter, metrics, header, profile, b, selected)
             if selected:
                 painter.setPen(QPen(QColor("#80cdff"), 2))
@@ -247,13 +317,15 @@ class BoardScene:
                 painter.drawRect(box.adjusted(-1, -1, 1, 1))
             if current and canvas.options and not canvas.image.isNull():
                 continue
+            if not touched(box):
+                continue
             thumb = cache.thumbnail(key)
             if not moving and max(box.width(), box.height()) > cache.edge:
                 thumb = cache.details[key][0] if key in cache.details else cache.refined.get(key) or thumb
             if thumb is None:
-                painter.fillRect(box, QColor("#344151"))
+                painter.fillRect(box, QColor("#3c3c3c"))
                 if box.width() > 66 and box.height() > 20:
-                    painter.setPen(QColor("#ebf2ff"))
+                    painter.setPen(QColor("#ededed"))
                     painter.drawText(box, Qt.AlignmentFlag.AlignCenter,
                                      "Unavailable" if key in cache.failed else "Loading…")
                 continue
@@ -276,7 +348,7 @@ class BoardScene:
 
     @staticmethod
     def _label(p, metrics, rect, profile, board, selected):
-        p.setPen(QColor("#8bdaff" if selected else "#f0f5ff"))
+        p.setPen(QColor("#8bdaff" if selected else "#ededed"))
         text = rect.adjusted(0, 0, -1, 0)
         name = profile.file_name
         if text.width() > metrics.horizontalAdvance(name + board.dimensions) + 24:

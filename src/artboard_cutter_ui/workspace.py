@@ -7,6 +7,8 @@ from math import ceil, sqrt
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QRegion
 
+from .glow import REACH as GLOW
+
 
 def bounds(rects):
     result = QRectF()
@@ -15,14 +17,18 @@ def bounds(rects):
     return result
 
 
+REACH = 8  # pixels within which artboards catch on each other, the same on every page of Boothworks
+
+
 class Alignment:
     """Index stationary edges once on pickup. Snap the group as a rigid rectangle."""
 
-    def __init__(self, rects, moving):
+    def __init__(self, rects, moving, across=(), down=()):
+        """across and down are more places to catch on, along x and along y."""
         self.start = bounds(rects[k] for k in moving)
         fixed = [r for k, r in rects.items() if k not in moving]
-        self.x = sorted({v for r in fixed for v in (r.left(), r.center().x(), r.right())})
-        self.y = sorted({v for r in fixed for v in (r.top(), r.center().y(), r.bottom())})
+        self.x = sorted({v for r in fixed for v in (r.left(), r.center().x(), r.right())} | set(across))
+        self.y = sorted({v for r in fixed for v in (r.top(), r.center().y(), r.bottom())} | set(down))
         self.neighbors = fixed
         self.lines = []
         self.label = ""
@@ -42,8 +48,8 @@ class Alignment:
         box = self.start.translated(delta)
         self.lines = []
         if snap:
-            dx, x = self.closest(self.x, (box.left(), box.right(), box.center().x()), 5 / scale)
-            dy, y = self.closest(self.y, (box.top(), box.bottom(), box.center().y()), 5 / scale)
+            dx, x = self.closest(self.x, (box.left(), box.right(), box.center().x()), REACH / scale)
+            dy, y = self.closest(self.y, (box.top(), box.bottom(), box.center().y()), REACH / scale)
             if x is not None:
                 self.lines.append((True, x))
             if y is not None:
@@ -75,11 +81,11 @@ class Alignment:
                       max(3, min(c.height()-32, point.y()+18)), w, 27)
 
     def damage(self, c, press):
-        """Include the title, shadow, guides and floating measurements in drag repaints."""
+        """Include the title, glow, guides and floating measurements in drag repaints."""
         origin = c._center() + c.pan
         scale = c.scale
         box = QRectF(origin + (self.start.topLeft()+self.offset)*scale, self.start.size()*scale)
-        clipped = box.adjusted(-6, -30, 6, 6).intersected(QRectF(c.rect()))
+        clipped = box.adjusted(-GLOW, -30, GLOW, GLOW).intersected(QRectF(c.rect()))
         area = QRegion(clipped.toAlignedRect())
         area |= self.badge(c, press).adjusted(-2, -2, 2, 2).toAlignedRect()
         for vertical, value in self.lines:
@@ -104,10 +110,10 @@ class Alignment:
                 p.drawLine(QLineF(0, y, c.width(), y))
         badge = self.badge(c, press)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setBrush(QColor("#142237"))
-        p.setPen(QColor("#5781ae"))
+        p.setBrush(QColor("#282828"))
+        p.setPen(QColor("#454545"))
         p.drawRoundedRect(badge, 6, 6)
-        p.setPen(QColor("#f5faff"))
+        p.setPen(QColor("#ffffff"))
         p.drawText(badge, Qt.AlignmentFlag.AlignCenter, self.label)
         p.restore()
 
@@ -189,15 +195,15 @@ class Navigator:
             self.snapshot = key
             self.image = QPixmap((frame.size()*c.devicePixelRatioF()).toSize())
             self.image.setDevicePixelRatio(c.devicePixelRatioF())
-            self.image.fill(QColor("#131922"))
+            self.image.fill(QColor("#141414"))
             with QPainter(self.image) as canvas:
                 for k in c.scene.rects:
                     rect = c.scene.rect(k, scale, frame.center()-frame.topLeft())
-                    canvas.fillRect(rect, QColor("#5eb5ff" if k in c.selected_boards else "#647487"))
+                    canvas.fillRect(rect, QColor("#5eb5ff" if k in c.selected_boards else "#6a6a6a"))
         p.save()
         p.drawPixmap(frame.topLeft(), self.image)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QColor("#647487"))
+        p.setPen(QColor("#6a6a6a"))
         p.drawRect(frame)
         p.setClipRect(frame.adjusted(1, 1, -1, -1))
         view = QRectF(c.rect())

@@ -21,6 +21,17 @@ from .units import mm_to_pt
 from .verification import PdfImageSpec
 
 
+class Notice(str):
+    """A warning, with a short code that stays the same whatever numbers it names."""
+
+    code: str
+
+    def __new__(cls, code: str, text: str):
+        notice = super().__new__(cls, text)
+        notice.code = code
+        return notice
+
+
 @dataclass(frozen=True)
 class ExportEstimate:
     panel_count: int
@@ -32,7 +43,7 @@ class ExportEstimate:
     uses_streaming_tiff: bool
     uses_bigtiff: bool
     free_disk_bytes: int | None
-    warnings: tuple[str, ...]
+    warnings: tuple[Notice, ...]
     typical_jpeg_bytes: int | None = None
     assembled_width_note: str = ""
 
@@ -113,24 +124,23 @@ def estimate_export_job(
     free = None
     warnings = []
     marks_active = overlap_marks and len(layout) > 1 and bleed_mm > 0 and overlap_mm > 0
-    if overlap_marks and not marks_active:
-        warnings.append("Overlap marks will be skipped. Set bleed and overlap on a job with at least two panels.")
     if marks_active and cuts and not any(next(cut_ticks(p, bleed_mm), None) for p in layout):
-        warnings.append("Overlap marks skipped. No joins reach the outside bleed.")
+        warnings.append(Notice("marks", "Overlap marks skipped. No joins reach the outside bleed."))
     if output_root is not None:
         try:
             free = shutil.disk_usage(output_root).free
         except OSError as exc:
-            warnings.append(f"Could not check available disk space for {output_root}: {exc}")
+            warnings.append(Notice("disk", f"Could not check available disk space for {output_root}: {exc}"))
     if preserve_vectors:
         if layout and round(max(*heights, *(p.outer_width for p in layout)), 8) > 5080:
-            warnings.append(
+            warnings.append(Notice(
+                "sheet",
                 "A panel exceeds 5,080 mm including bleed or overlap. Some printers limit PDF page size. "
                 "Split wide artwork into more panels or confirm the full size with your printer."
-            )
+            ))
         if source_size_bytes is None and not tiff_image:
             disk = 0
-            warnings.append("Lossless PDF output size could not be estimated from the source file.")
+            warnings.append(Notice("disk", "Lossless PDF output size could not be estimated from the source file."))
         else:
             # Each single-panel PDF may import the source page resources. This
             # intentionally favors a conservative estimate for disk safety.
@@ -157,7 +167,7 @@ def estimate_export_job(
             overhead = len(layout) * (8192 + icc + (3 * tiff_image.height if copies == 2 else 0))
             disk = math.ceil((output + spill + overhead) * 1.1)
         if free is not None and disk * 1.2 > free:
-            warnings.append("Estimated output may exceed available disk space.")
+            warnings.append(Notice("disk", "Estimated output may exceed available disk space."))
         return ExportEstimate(len(layout), None, None, 0, 0, disk, False, False, free, tuple(warnings))
 
     requested = int(dpi or 0)
@@ -177,13 +187,13 @@ def estimate_export_job(
     if cuts and pixel_layout:
         check_cut_grid(layout, grids, effective)
         if overlap_mm > 0 and any(next(lost_cut_joins(p, effective), None) for p in layout):
-            warnings.append("Some joins have no overlap after pixel rounding. Increase the overlap or DPI.")
+            warnings.append(Notice("joins", "Some joins have no overlap after pixel rounding. Increase the overlap or DPI."))
         for i, (panel, grid) in enumerate(zip(layout, grids)):
             marks = panel_marks(layout, i, bleed_mm, enabled=marks_active)
             if marks:
                 boxes = cut_boxes(panel, grid, effective, marks, jpeg=fmt in ("jpg", "jpeg"))
                 if len(boxes) < len(marks.segments)*2:
-                    warnings.append("Some overlap marks will be skipped. Increase bleed or DPI to protect the trim.")
+                    warnings.append(Notice("marks", "Some overlap marks will be skipped. Increase bleed or DPI to protect the trim."))
                     break
     if pixel_layout and len(grids) > 1 and effective > 0 and not cuts:
         extra = sum(grid.left == grid.right for grid in grids)
@@ -192,13 +202,13 @@ def estimate_export_job(
         difference = f"{error:+.3f} mm" if abs(error) >= 0.0005 else "within 0.001 mm"
         width_note = f"Assembled width including bleed: {actual:,.3f} mm ({difference} after pixel rounding)"
         if extra:
-            warnings.append("Some panels are narrower than one pixel. Increase DPI to preserve their size.")
+            warnings.append(Notice("narrow", "Some panels are narrower than one pixel. Increase DPI to preserve their size."))
         if overlap_mm > 0 and any(a.right <= b.left for a, b in pairwise(grids)):
-            warnings.append("Some joins have no overlap after pixel rounding. Increase the overlap or DPI.")
+            warnings.append(Notice("joins", "Some joins have no overlap after pixel rounding. Increase the overlap or DPI."))
     if marks_active and not cuts and fmt != "pdf" and not raster_mark_ranges(
         bleed_mm, height_mm + 2 * bleed_mm, grids[0].height, jpeg=fmt in ("jpg", "jpeg"),
     ):
-        warnings.append("Overlap marks will be skipped. Increase bleed or DPI to keep marks clear of the trim.")
+        warnings.append(Notice("marks", "Overlap marks will be skipped. Increase bleed or DPI to keep marks clear of the trim."))
     pixel_counts = [g.width * g.height for g in grids]
     largest = max(pixel_counts, default=0)
     raw = sum(pixel_counts) * components
@@ -222,11 +232,11 @@ def estimate_export_job(
         reason = "memory safety"
         if fmt in {"jpg", "jpeg"}:
             reason += f" and the JPEG limit of {MAX_JPEG_DIMENSION:,} pixels per axis"
-        warnings.append(f"DPI will be reduced to {effective} for {reason}.")
+        warnings.append(Notice("dpi", f"DPI will be reduced to {effective} for {reason}."))
     if free is not None and disk * 1.2 > free:
-        warnings.append("Estimated output may exceed available disk space.")
+        warnings.append(Notice("disk", "Estimated output may exceed available disk space."))
     if raw > 2_000_000_000:
-        warnings.append("This is a very large raster job and may take substantial time.")
+        warnings.append(Notice("slow", "This is a very large raster job and may take substantial time."))
     return ExportEstimate(
         len(layout), requested, effective, largest, raw, disk, streaming, bigtiff, free, tuple(warnings), typical_jpeg,
         width_note,

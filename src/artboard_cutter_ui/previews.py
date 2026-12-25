@@ -20,6 +20,7 @@ class PreviewCache:
         self.studio = studio
         self.thumbs = {}
         self.details = OrderedDict()
+        self.pictures = {}  # what is known about the pictures inside each artwork, see picture_quality.py
         self.refined = {}
         self.enlarge = ()
         self.detail_bytes = 0
@@ -40,6 +41,8 @@ class PreviewCache:
         self.refined.clear()
         for key in self.thumbs.keys() - live:
             del self.thumbs[key]
+        for key in self.pictures.keys() - live:
+            del self.pictures[key]
         for key in self.details.keys() - live:
             self._remove_detail(key)
         self.failed.intersection_update(live)
@@ -80,6 +83,7 @@ class PreviewCache:
         self.refined.pop(key, None)
         self.failed.discard(key)
         self.thumbs[key] = self._small(image, self.edge)
+        self.pictures[key] = page.pictures
         self._remove_detail(key)
         self.details[key] = image, page
         self.detail_bytes += image.sizeInBytes()
@@ -100,6 +104,7 @@ class PreviewCache:
     def fail(self, key):
         self.invalidate(key)
         self.failed.add(key)
+        self.studio.check_issues()
 
     def thumbnail(self, key):
         return self.thumbs.get(key)
@@ -158,7 +163,7 @@ class PreviewCache:
             if key is None:
                 return
         profile = w.profiles[key]
-        path, index, edge = Path(profile.file_path), profile.source_page_index, self.edge
+        path, index, edge, crop = Path(profile.file_path), profile.source_page_index, self.edge, profile.crop
         if refining:
             edge = 1024
         cancel = Event()
@@ -166,12 +171,15 @@ class PreviewCache:
 
         def read():
             if large_source(path):
-                image = w.workers.renderer.call("thumbnail", path, index, edge, cancelled=cancel.is_set)
+                image, pictures = w.workers.renderer.call("thumbnail", path, index, edge, crop, cancelled=cancel.is_set)
             else:
-                image = load_document(path, index, preview_only=True, max_pixels=edge, cancelled=cancel.is_set).image
-            return preview_image(image)
+                page = load_document(path, index, preview_only=True, max_pixels=edge, cancelled=cancel.is_set,
+                                     crop=crop)
+                image, pictures = page.image, page.pictures
+            return preview_image(image), pictures
 
-        def finished(image, error):
+        def finished(result, error):
+            image, pictures = result or (None, ())
             self.pending = None
             if not w._closing and not cancel.is_set() and w.profiles.get(key) is profile and key != w.active:
                 if refining:
@@ -182,6 +190,9 @@ class PreviewCache:
                     w.log(f"[WARN] Thumbnail unavailable for {path}: {error}")
                 else:
                     self.thumbs[key] = self._small(image, self.edge)
+                    self.pictures[key] = pictures
+                    w.check_issues()
+                    w.selection_settings.refresh()
                 if not self.refresh.isActive():
                     self.refresh.start()
             self.start()

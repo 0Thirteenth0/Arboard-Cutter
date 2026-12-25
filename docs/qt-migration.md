@@ -61,7 +61,7 @@ Start from the current vertical panels or convert the LED surround by choosing *
 ![Manual mode with the middle panel expanded into its upper and lower pieces](screenshots/manual-qt.png)
 
 - **+ Panel** splits an undivided panel into two columns. **Split into rows** divides the selected piece horizontally. Choose or type the number of rows. You can split a row again, up to 999 printable pieces per artwork.
-- **Remove** leaves a gap. Draw in an empty region to add another piece. Drag inside a piece to move it or drag its edges to resize. Near edges snap into alignment. Dragging a full shared divider resizes the matching neighbor. Hold **Alt** to bypass snapping and move just one edge. Pieces can touch or leave gaps, but their finished areas cannot intersect.
+- **Remove** leaves a gap. Draw in an empty region to add another piece. Drag inside a piece to move it or drag its edges to resize. Near edges snap into alignment. Dragging a full shared divider resizes the matching neighbor. Hold **Ctrl** (or **Alt**) to bypass snapping and move just one edge. Pieces can touch or leave gaps, but their finished areas cannot intersect.
 - To keep a corner or midpoint fixed when entering dimensions, select one of the nine **Reference point** squares. For example, select bottom right and change height from 3,800 to 2,400 mm. The top moves down by 1,400 mm while the bottom and artwork size stay fixed.
 - Middle-drag to pan and use the wheel to zoom. Turn **Guides** on to edit on the canvas. **Ctrl+Z** reverses a mode change, resize, split, removal or completed drag.
 
@@ -73,7 +73,7 @@ In LED and Manual modes, any length of contact makes the entire side use **Overl
 
 With Harbor's 10 mm bleed, each mark runs 5 mm inward from the outside edge. In Shared mode the two side pieces get marks at the top and bottom. The upper middle piece gets two marks at the top, and the lower middle piece gets two at the bottom. Converting this layout to Manual keeps the same placement. For TIFF and JPG, the preview and exporter skip any mark that cannot fit safely on the pixel grid. If the status bar reports skipped marks, increase bleed or DPI, or use PDF. In Left mode only the receiving piece gets marks, on the left of a vertical join or above a horizontal join.
 
-Save the job before sharing or switching layouts. Jobs containing an LED or Manual layout use version 3 and require this desktop build. Vertical-only jobs retain version 1 or 2 compatibility. Export presets contain print settings, while saved jobs retain the opening, crop positions and reference points.
+Save the job before sharing or switching layouts. Jobs containing an LED or Manual layout use version 3 and require this desktop build. Vertical-only jobs retain version 1 or 2 compatibility. Any job with bleed and overlap switched off uses version 4. Export presets contain print settings, while saved jobs retain the opening, crop positions and reference points.
 
 ## Controls
 
@@ -87,7 +87,9 @@ Save the job before sharing or switching layouts. Jobs containing an LED or Manu
 | Clear the canvas selection or cancel a drag | Esc |
 | Fit, zoom or pan | Ctrl+0, wheel, middle-drag on artwork |
 | Toggle guides, inspector, file queue | Ctrl+G, Ctrl+I, Ctrl+J |
-| Undo or redo a layout change | Ctrl+Z, Ctrl+Y |
+| Remove the selected artboards or piece | Del |
+| Undo or redo a layout change or removal | Ctrl+Z, Ctrl+Y |
+| Set size, bleed and overlap for many artboards | Select them and use the floating settings, or **Batch size** above the canvas |
 | Edit the output path | Alt+D |
 | Start preflight for selected artboards | Ctrl+Enter or Ctrl+E |
 | Open shortcuts | F1 |

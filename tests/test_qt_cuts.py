@@ -84,7 +84,8 @@ class CutWorkspaceTests(DesktopCase):
         self.assertEqual(w.profile.output_status, "Done", self.messages)
         files = sorted(self.out.glob("*.pdf"))
         self.assertEqual(len(files), 4)
-        self.assertTrue(any("Panels: 4" in text for _, text in self.messages))
+        self.assertTrue("Panels: 4" in w.drawer.log.toPlainText())
+        self.assertFalse(self.messages)
         with fitz.open(files[2]) as doc:
             self.assertAlmostEqual(pt_to_mm(doc[0].rect.height), 27, places=3)
         self.mode(0)

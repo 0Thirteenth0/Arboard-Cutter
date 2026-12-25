@@ -13,6 +13,7 @@ from typing import NamedTuple
 import pymupdf as fitz
 
 from .color_management import normalize_icc_mode, prepare_color_management
+from .crop import Crop, crop_pdf_page, crop_rect
 from .cuts import Cuts, CutSheet, build_layout
 from .errors import ExportCancelled
 from .logging_config import log_event
@@ -246,6 +247,11 @@ def _raster_page(doc, index, source_path, icc_mode, color_mode, cancel_check=Non
         yield _ProfiledBitmap(image, page.rect, profile)
 
 
+def _shown(page):
+    """The part of an image page that prints. A cropped PDF page already ends there."""
+    return getattr(page, "shown_rect", page.rect)
+
+
 def _draw_window_size(page, width, height, color_management, *, enlarged=False):
     """Keep the source sampling grid independent of output format and TIFF strips."""
     channels = max(_COLORSPACES[color_management.output_mode].n, _COLORSPACES[color_management.render_mode].n)
@@ -344,6 +350,7 @@ def _inspect_artwork(page, panels, grids, sheet_mm, sheet_pixels):
     """Locate vector joins and retain the print commands for enlarged images."""
     if isinstance(page, _OrientedPngPage):
         w, h = page.pixel_size
+        w, h = w * _shown(page).width / page.rect.width, h * _shown(page).height / page.rect.height
         enlarged = _needs_windows(w, sheet_pixels) or _needs_windows(h, grids[0].height)
         return {}, page if enlarged else None
     if not isinstance(page, fitz.Page):
@@ -351,7 +358,7 @@ def _inspect_artwork(page, panels, grids, sheet_mm, sheet_pixels):
     # Standard page inspection only sees screen layers. Replay the same
     # print commands as the renderer, including the page rotation.
     commands = print_display_list(page) or page.get_displaylist()
-    device = _PrintCuts(page.rect, panels, grids, sheet_mm, sheet_pixels)
+    device = _PrintCuts(_shown(page), panels, grids, sheet_mm, sheet_pixels)
     mu = fitz.mupdf
     try:
         mu.fz_run_display_list(commands.this, device, mu.FzMatrix(), mu.FzRect(mu.fz_infinite_rect), mu.FzCookie())
@@ -420,7 +427,7 @@ class _SheetSampler:
             end = min(y+step, full_height)
             if self.band_y != y:
                 self.band = None
-                self.band = self.draw(page, page.rect, self.width, full_height, color_management, (y, end), margin)
+                self.band = self.draw(page, _shown(page), self.width, full_height, color_management, (y, end), margin)
                 self.band_y = y
             samples = np.frombuffer(self.band.samples_mv, np.uint8).reshape(end-y, self.width, space.n)
             a, b = max(y, first), min(end, last)
@@ -434,13 +441,14 @@ class _SheetSampler:
             # grid. Only re-render the single pixel just inside a hard cut.
             import numpy as np
 
-            pixel = page.rect.width / self.width
+            shown = _shown(page)
+            pixel = shown.width / self.width
             inset = pixel / 1024
             samples = np.frombuffer(result.samples_mv, np.uint8).reshape(result.height, width, result.n)
             for edge, column in ((left, 0), (left + width, -1)):
                 if edge in self.cuts:
                     x = self.cuts[edge] - (pixel if column == -1 else 0)
-                    clip = fitz.Rect(x + inset, page.rect.y0, x + pixel - inset, page.rect.y1)
+                    clip = fitz.Rect(x + inset, shown.y0, x + pixel - inset, shown.y1)
                     strip = _render_section(page, clip, 1, height, color_management, rows, margin)
                     # A clip or mask can restrict a nominally full-height
                     # fill. Correct only rows matching the solid interior.
@@ -473,7 +481,7 @@ class _SheetSampler:
             if width < self.capacity and right < self.width:
                 self.right = min(self.width, left + self.capacity)
                 self.cached = np.empty((height, self.right - left, space.n), np.uint8)
-        band = self.draw(page, page.rect, self.width, height, color_management, rows, margin)
+        band = self.draw(page, _shown(page), self.width, height, color_management, rows, margin)
         samples = np.frombuffer(band.samples_mv, np.uint8).reshape(stop - start, self.width, space.n)
         if self.cached is not None:
             self.cached[start:stop] = samples[:, self.left:self.right]
@@ -599,8 +607,8 @@ def _source_disagrees_with_solid(page, clip_src, sx: float, sy: float, color_man
     # A reduced bitmap can mix the neighboring panel into the outermost
     # column even at an exact seam. Only discount that column when the
     # whole interior agrees with the actual full-resolution solid color.
-    left = int(clip_src.x0 > page.rect.x0 + 1e-6)
-    right = width - int(clip_src.x1 < page.rect.x1 - 1e-6)
+    left = int(clip_src.x0 > _shown(page).x0 + 1e-6)
+    right = width - int(clip_src.x1 < _shown(page).x1 - 1e-6)
     if (left == 0 and right == width) or left >= right:
         return True
     interior = pixmap_to_pil(diagnostic).crop((left, 0, right, height))
@@ -895,12 +903,18 @@ def export_artboards_streaming_from_src(
     overlap_marks: bool = False,
     overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
     cuts: Cuts | None = None,
+    crop: Crop | None = None,
 ):
+    if crop and getattr(src_doc, "is_pdf", False):
+        crop_pdf_page(src_doc, page_index, crop)
+        crop = None
     with (
         printable_page(src_doc, page_index) as (print_doc, print_index),
         _raster_page(print_doc, print_index, source_path, icc_mode, color_mode, cancel_check) as page,
     ):
-        src_rect = page.rect
+        if crop:
+            page.shown_rect = crop_rect(page.rect, crop)
+        src_rect = _shown(page)
         export_fmt_lc = (export_fmt or "pdf").lower()
 
         bleed_eff = max(0.0, float(bleed_mm))
@@ -909,7 +923,7 @@ def export_artboards_streaming_from_src(
         target_w_pt = mm_to_pt(target_w_mm)
         target_h_pt = mm_to_pt(target_h_mm)
         sx, sy = compute_scale_matrix(src_rect, target_w_pt, target_h_pt)
-        final_paths = build_output_paths(outdir, base_name, len(panel_layout), export_fmt)
+        final_paths = list(output_plan.final_paths) if output_plan else build_output_paths(outdir, base_name, len(panel_layout), export_fmt)
         panel_sizes_pt = [(mm_to_pt(p.outer_width), mm_to_pt(p.outer_height) if cuts else target_h_pt)
                           for p in panel_layout]
         pixel_layout = panel_layout if export_fmt_lc != "pdf" else None

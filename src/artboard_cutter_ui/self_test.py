@@ -313,15 +313,16 @@ def check_desktop(app):
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QMessageBox
 
+    from src.artboard_cutter_desk.window import Desk
+
     from .backend import SAMPLE_PATH
-    from .window import Studio
 
     with tempfile.TemporaryDirectory(prefix="artboard-qt-check-") as directory:
         root = Path(directory)
-        window = Studio()
+        window = Desk()
         warnings = []
         window.message = lambda title, text, **kwargs: warnings.append(f"{title}: {text}")
-        window.confirm = lambda title, text: title == "Export preflight"
+        window.confirm = lambda title, text: warnings.append(f"Asked: {title}")
         window.set_directory(root)
         window.add_files([SAMPLE_PATH], sample=True)
 
@@ -404,7 +405,7 @@ def check_desktop(app):
             raise RuntimeError("Clearing selection left jobs ready for export.")
         left = Qt.MouseButton.LeftButton
         for kind, pos, buttons in (
-            (QEvent.Type.MouseButtonPress, QPointF(2, 2), left),
+            (QEvent.Type.MouseButtonPress, QPointF(30, 30), left),  # clear of the rulers
             (QEvent.Type.MouseButtonRelease, QPointF(canvas.width()-2, canvas.height()-2), Qt.MouseButton.NoButton),
         ):
             app.sendEvent(canvas, QMouseEvent(kind, pos, canvas.mapToGlobal(pos), left, buttons,

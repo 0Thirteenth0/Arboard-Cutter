@@ -206,7 +206,8 @@ class ArtworkTree(QTreeWidget):
             status = "Source missing" if p.validation_state == "missing" else p.output_status
             item.setText(3, "Count pending" if p.pending_panel_count is not None else status)
             page = f"Page {p.source_page_index + 1} / {p.source_page_count}"
-            item.setToolTip(0, f"{p.file_path}\n{page}\n{item.text(1)} → {item.text(2)}")
+            cropped = "\nCropped" if p.crop else ""
+            item.setToolTip(0, f"{p.file_path}\n{page}\n{item.text(1)} → {item.text(2)}{cropped}")
             for col in (1, 2, 3):
                 item.setToolTip(col, item.text(col))
 
@@ -245,15 +246,103 @@ class ArtworkTree(QTreeWidget):
                     item.setCheckState(0, CHECKED if p.selected else CLEAR)
                     self.refresh(key)
                     added.append(key)
-                root = group if group is not None else item
                 if group is not None:
                     self._group_state(group)
-                if path.suffix.lower() == ".ai":
-                    root.setText(4, "Get names")
-                self.groups[path] = root
+                self._add_root(path, group if group is not None else item)
         if added:
             self.edits.emit()
         return added
+
+    def rebuild(self, rows):
+        """Show these rows, [(key, or None for a new one, profile)], in this order. The current row and the ticks stay."""
+        current, place = self.currentItem(), self.verticalScrollBar().value()
+        current = self.children(current)[0] if current is not None else None
+        closed = {path for path, root in self.groups.items() if root.childCount() and not root.isExpanded()}
+        pages = defaultdict(int)
+        for _key, p in rows:
+            pages[Path(p.file_path)] += 1
+        with QSignalBlocker(self):
+            for known in (self.items, self.profiles, self.groups, self.checked, self.retryable):
+                known.clear()
+            self.clear()
+            for key, p in rows:
+                key, path = key or str(next(self._next)), Path(p.file_path)
+                root = self.groups.get(path)
+                if root is None and pages[path] > 1:
+                    root = QTreeWidgetItem(self, [path.name])
+                    root.setToolTip(0, str(path))
+                    root.setExpanded(path not in closed)
+                item = QTreeWidgetItem(self if root is None else root)
+                item.setData(0, KEY, key)
+                self.items[key], self.profiles[key] = item, p
+                if p.selected:
+                    self.checked.add(key)
+                item.setCheckState(0, CHECKED if p.selected else CLEAR)
+                self.refresh(key)
+                if path not in self.groups:
+                    self._add_root(path, root or item)
+            for root in self.groups.values():
+                if root.childCount():
+                    self._group_state(root)
+            if current in self.items:
+                self.setCurrentItem(self.items[current])
+            self.verticalScrollBar().setValue(place)
+        self.edits.emit()
+
+    def _add_root(self, path, root):
+        if path.suffix.lower() == ".ai":
+            root.setText(4, "Get names")
+        self.groups[path] = root
+
+    def take(self, keys):
+        """Remove rows. Returns what restore() needs to put them back."""
+        rows = [(k, self.profiles[k], self.items[k].parent() is not None) for k in self.profiles if k in keys]
+        self.remove(keys)
+        return rows
+
+    def restore(self, rows, order):
+        """Put removed rows back where they were. order holds every key as it was before the removal.
+
+        A page whose file was added again in the meantime is left out. Returns the restored keys.
+        """
+        order = [*order, *(k for k in self.profiles if k not in set(order))]
+        restored = []
+        with QSignalBlocker(self):
+            for key, p, grouped in rows:
+                path = Path(p.file_path)
+                root = self.groups.get(path)
+                if root is not None and any(self.profiles[k].source_page_index == p.source_page_index
+                                            for k in self.children(root)):
+                    continue
+                before = [k for k in order[:order.index(key)] if k in self.profiles]
+                item = QTreeWidgetItem()
+                item.setData(0, KEY, key)
+                if root is None:
+                    root = item
+                    if grouped:
+                        root = QTreeWidgetItem([path.name])
+                        root.setToolTip(0, str(path))
+                    self.insertTopLevelItem(len({self.profiles[k].file_path for k in before}), root)
+                    self._add_root(path, root)
+                if grouped:
+                    root.insertChild(sum(self.profiles[k].file_path == p.file_path for k in before), item)
+                    root.setExpanded(True)
+                self.items[key], self.profiles[key] = item, p
+                if p.selected:
+                    self.checked.add(key)
+                item.setCheckState(0, CHECKED if p.selected else CLEAR)
+                self.refresh(key)
+                if grouped:
+                    self._group_state(root)
+                restored.append(key)
+            # The canvas, the export and saved jobs follow the order of these.
+            for rows_by_key in (self.items, self.profiles):
+                ordered = {k: rows_by_key[k] for k in order if k in rows_by_key}
+                rows_by_key.clear()
+                rows_by_key.update(ordered)
+        if restored:
+            self.edits.emit()
+        return restored
 
     def remove(self, keys):
         if self.locked or not keys:

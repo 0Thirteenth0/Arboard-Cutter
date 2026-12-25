@@ -46,7 +46,7 @@ Compare the result with the matching filename in [SHA256SUMS.txt](https://github
 5. Choose **Raster PDF**, **JPG** or **TIFF** for DPI-rendered output. **Lossless PDF** keeps supported source pixels or PDF content without rerendering.
 6. In Raster mode, set DPI, RGB/CMYK, and optional ICC handling.
 7. Choose the **Output folder**. Select artboards on the canvas or tick their rows in the file list. Check the selected count.
-8. Click **Export selected**, review the preflight and replacement prompts, then confirm.
+8. Look for artboards with a yellow or red glow, see [Warnings](#warnings). A blue glow means still to be exported, a green one exported. Click **Export selected**. It only asks before replacing or deleting files, once for the whole batch.
 
 A queue item named `Lobby_Wall` produces files such as `Lobby_Wall_1.tif`, `Lobby_Wall_2.tif`, and `Lobby_Wall_3.tif`.
 
@@ -56,21 +56,27 @@ A queue item named `Lobby_Wall` produces files such as `Lobby_Wall_1.tif`, `Lobb
 
 The shared canvas displays your files together at a common physical scale. **Export selected** prints all pieces of each blue-outlined artboard. Clicking one artboard replaces the selection and opens its floating inspector with **Layout**, **Output** and **Pieces**. An LED opening or a gap between Manual pieces still belongs to the artwork. Drag the inspector header to move it. Double-click its header to restore automatic placement. Closing the inspector keeps the export selection.
 
-- **Shift-click** adds one artboard. Hold **Shift** and drag in any direction to add every artboard the blue box touches. You can start on empty canvas or over artwork, including a seam or an LED opening. Release the mouse to confirm or press **Esc** to cancel the drag.
+- Drag from empty canvas to select every artboard the blue box touches. **Shift-click** adds one artboard. Hold **Shift** while dragging a box to add to the selection. With **Shift** you can also start over artwork, including a seam or an LED opening. Release the mouse to confirm or press **Esc** to cancel the drag.
 - **Ctrl+A** selects all artboards, including those outside the visible area. During an import it waits for the remaining files before enabling export. Press **Esc** to cancel. In a text field, **Ctrl+A** selects the text. **Ctrl-click** toggles one artboard without changing the rest.
 - With multiple artboards selected, the inspector hides. Drag a selected artboard to move the group. Click empty canvas or press **Esc** to clear the selection and disable export.
-- Drag an artboard’s title to move it even while editing its layout. **Esc** cancels a move in progress. Moving artboards changes only their position in the workspace. Save the job to keep the arrangement.
+- Drag an artboard’s name or its artwork to move it, also while editing its layout. Seams, LED openings and Manual pieces keep their own drags, so take the name when they are in the way. With a single artboard there is nothing to arrange, and dragging the artwork moves the view. **Esc** cancels a move in progress. Moving artboards changes only their position in the workspace. Save the job to keep the arrangement.
 - Double-click an artboard to bring it into view. **Ctrl+1** focuses the current one. **Ctrl+0** or a double-click on blank canvas fits all artboards. **Ctrl+Shift+A** resets manual positions and arranges the queue automatically.
 - With the canvas active, press **F** to fit the selected group, or fit all if the selection is empty. **Tab** hides the tools, inspector and file strip for a larger preview. **Tab** or **Esc** returns to the workspace. The export bar stays available.
-- In a multi-artboard job, use the **arrow keys** on the canvas to move the selection by 1 mm, or hold **Shift** for 10 mm. A magnet button toggles edge and center snapping. Hold **Alt** while dragging to bypass snapping. Pink guides and the gap readout help arrange the workspace. They have no effect on print dimensions, overlap or bleed.
+- In a multi-artboard job, use the **arrow keys** on the canvas to move the selection by 1 mm, or hold **Shift** for 10 mm. A magnet button toggles edge and center snapping. Hold **Ctrl** (or **Alt**) while dragging to bypass snapping. Pink guides and the gap readout help arrange the workspace. They have no effect on print dimensions, overlap or bleed.
 - The dot grid and navigator are optional. Click or drag inside the navigator to pan across a large job. Blue rectangles show the export selection. The white outline tracks your view.
 - The **File list** count shows selected artboards out of the total. Press **Ctrl+J** to see the matching checkboxes. Changing a checkbox updates the canvas. Highlighting a row to preview it keeps the selection.
 
 Below the preview, switch between **Print pieces**, **File list** and **Activity log**. Click the active tab again to collapse the strip. The output folder, format and export button stay at the bottom while you scroll the settings.
 
-The bottom format picker applies your choice to every selected artboard. **Mixed formats** preserves the existing settings until you choose a format. For example, you can export a PDF and a TIFF together. Preflight shows how many artboards use each format. Use the inspector’s **Output** tab to edit just the named artwork.
+**Crop** prints only a part of the artwork. Right-click an artboard or its row in the file list, press **Shift+C**, or use the button above the canvas. Drag the sides and corners of the frame, drag inside it to move it, or drag outside it to draw a new one. You can also type what to keep or cut off, in finished millimetres. **Cut white edges** sets the frame to where the artwork starts, and leaves artwork that fades to white alone. The wheel zooms, **Space** with a drag moves the view, and the arrow keys move the frame by 1 mm, or 10 mm with **Shift**. The print scale stays the same, so the finished size becomes smaller and panels keep their share of the width. The source file is never changed, vectors stay vectors in Lossless PDF, and **Change crop** and **Remove crop** in the right-click menu work on the whole artwork again. LED screen and Manual layouts have fixed pieces, so crop before switching to them.
 
-Use **Ctrl+O** to add files, **Ctrl+S** to save a job, **Ctrl+0** to fit the preview and **Ctrl+Enter** to open export preflight. **Ctrl+I** hides or shows the inspector. In the queue, **Space** toggles the focused row or group. The **More** menu contains batch actions.
+While several artboards are selected, a floating settings window changes all of them at once: total width, height, bleed, overlap and where the overlap goes. A box says **Varies** when the artboards differ, and they stay so until you type a value and press **Enter** or leave the box. Changing only the width leaves the height as it is, and the other way around, unless the chain between them is on, see [Keep proportions](#keep-proportions). Warnings of the selected artboards are listed at the bottom, and a switch there works for all of them. The **Bleed & overlap** switch works on all of them, and in the middle it means that some are on and some are off. One **Ctrl+Z** takes a change back on every artboard. Click a single artboard for its own settings.
+
+**Batch size**, above the canvas, sets one finished size, bleed and overlap for the selected artboards, or for all of them when fewer than two are selected. The width and height exclude bleed. Empty one of them to keep the shape of each artwork, or both to keep every size. The **Bleed & overlap** switch turns both on or off for every ticked artboard. Their boxes show while it is on, and each artboard remembers its values while it is off. An empty overlap is twice the bleed. **Varies** means that the artboards differ, and each keeps its own value until you type one. If most artboards share a size, the boxes start with it and the window names the ones that differ. The list shows the new size, bleed and overlap, and how much each artwork would stretch. Untick what should stay as it is. Panels keep their share of the width. LED screen and Manual layouts keep their size but take the bleed and overlap. One **Ctrl+Z** takes back the batch, except on artboards you edited since.
+
+The bottom format picker applies your choice to every selected artboard. **Mixed formats** preserves the existing settings until you choose a format. For example, you can export a PDF and a TIFF together. Use the inspector’s **Output** tab to edit just the named artwork.
+
+Use **Ctrl+O** to add files, **Ctrl+S** to save a job, **Ctrl+0** to fit the preview and **Ctrl+Enter** to export. **Ctrl+I** hides or shows the inspector. In the queue, **Space** toggles the focused row or group. The **More** menu contains batch actions.
 
 When you drag a window edge, the studio groups small size changes and fits the controls to the final size. Large changes such as maximizing take effect immediately. On reopening, the app checks that its saved position fits an available desktop. This includes monitors to the left of or above the primary display.
 
@@ -82,7 +88,7 @@ Use the inspector scroll bar to reach settings on smaller screens.
 - Click a row to load its independent settings and preview. Tick its checkbox to include it in an export.
 - **Select all** and **None** control the whole batch. In **More**, add or exclude highlighted rows to adjust the selection.
 - Double-click an artwork name to change the output filename base. Names must be valid Windows filenames and unique across the planned outputs.
-- **Remove** removes selected rows. **Clear** empties the queue, including pending imports.
+- **Remove** or **Del** removes selected rows. On the canvas, **Del** removes the artboards with a blue outline. In Manual, click a piece of the open artboard first to remove just that piece. Your files stay on disk, and **Ctrl+Z** brings back what you removed. **Clear** empties the queue, including pending imports.
 - **Get Names** reads artboard names from a running Adobe Illustrator session. Names follow the original page numbers even after queue rows are removed or reordered. An already-open document stays open. If the app cannot identify a document safely, it keeps the current names or leaves the document open.
 
 Import, preview rendering, and export use background workers. Preview images are resolution-limited for display. They do not represent the export DPI.
@@ -98,7 +104,24 @@ Import, preview rendering, and export use background workers. Preview images are
 - In Vertical, use **+** and **−** beside the count to change the number of equal panels.
 - **Panels / Set** evenly divides the full current content width into the requested count. In the count field, Enter applies Set. Each row remembers an unapplied count when you switch rows, import another file or reopen a saved job. Export, Ctrl+Enter and Retry / Resume check all affected rows and return you to any count that still needs attention. To keep unequal widths, restore the count to match them.
 
-Changing the panel count replaces any unequal widths. The preview shows both scale percentages when they differ at the displayed precision. The app asks for confirmation before any such stretch, including differences below 1%. At very small scales it also warns when the relative difference exceeds 1% even if the percentages round to the same text.
+Changing the panel count replaces any unequal widths. The tooltip of the size below the canvas shows both scale percentages when they differ. A typed size is meant, so nothing warns about it.
+
+### Keep proportions
+
+The chain between **Total width** and **Height** works as in Illustrator. Off, each side has its own size. On, typing one side changes the other so that the artwork isn't stretched any further. The artwork covers the bleed too, so with bleed on, the finished size may not double exactly when you double one side. The chain covers one artboard and several selected ones, which each keep their own shape. LED screen and Manual layouts keep their size. **Batch size** has its own way: leave one side empty.
+
+### Warnings
+
+Every artboard has a glow. Blue is still to be exported. Green was exported, and turns blue again when you change it. A warning is yellow, or red when it is serious, also after an export, until it is fixed or dismissed.
+
+Yellow and red glows slowly breathe, a brighter stretch of the glow travels around the blue and green artboards at an even speed, and slower and dimmer around those that aren't selected, and an artboard that you move leaves a trail in its color. All of this stands still during an export, behind other programs and when Windows' **Animation effects** are off. With very many artboards those that aren't selected take turns or stand still, so that the program stays fast. Turn it off with **Glow effects** in the menu.
+
+An artboard with a warning has a yellow glow, and a red one when it is serious. Click it and open the **Warnings** tab to see what is wrong. **Dismiss** removes a warning that doesn't matter, and its glow. **Bring back** below the list shows the dismissed ones again. Dismissed warnings are saved with the job. They come back when it gets worse, such as a blurry picture that is made much larger, or when the file changes or an export fails again. **Fix first** marks what keeps the artboard from being exported, so it can't be dismissed.
+
+- Yellow: a picture below 72 dpi at the printed size, a file that was saved again after it was added, overlap marks that don't fit in the bleed, a PDF page over 5,080 mm, and a DPI that will be reduced.
+- Red: a picture below 36 dpi, panels that lose their overlap to pixel rounding, a failed export, a missing or unreadable file, and settings that can't be exported.
+
+Pictures are checked when an artboard is first drawn on the canvas, and again when it is exported.
 
 ## Dimensions, bleed, and overlap
 
@@ -111,6 +134,12 @@ For example, `600 400` totals 1000 mm. Setting **Panels** to `4` produces `250 2
 The Widths field and Activity log show calculated widths to three decimal places and drop trailing zeros. Import, Reset size, preview, saved jobs and export keep the full precision. For example, splitting 1000 mm into thirds shows `333.333 333.333 333.333` and keeps the total at 1000 mm. Copying whole widths retains their exact values. Pasting replaces the selected measurements even when the rounded labels look the same. Use Ctrl+Z or Ctrl+Y to undo or redo text edits in the active width field.
 
 TIFF and JPG round the positions of panel edges on one pixel grid across the artwork. Equal panels can differ by one pixel so that the length stays accurate across a long run. At 150 DPI, 100 panels of 50 mm with no bleed or overlap span 29,528 pixels, or 5,000.075 mm. Preflight reports the assembled width including outside bleed and counts repeated overlap only once. PDF page dimensions use the requested physical size.
+
+### Turning bleed and overlap off
+
+The switch beside **Bleed & overlap** turns bleed, overlap and overlap marks off together for the current artwork. Its panels print at their finished size, and the full source artwork is scaled to that size. The values you typed stay with the artwork, so switching it on again brings them back, also in a saved job, a preset or after a restart. New artwork starts with the switch as it is on the current artwork, like the other settings.
+
+While it is off, **Bleed and overlap off** shows below the canvas, and the check before exporting lists the artboards it applies to. A job that contains one is saved in version 4, which earlier versions of Artboard Cutter cannot open.
 
 ### Outside bleed
 
@@ -140,7 +169,7 @@ Enable **Layout → Overlap marks** to show where a neighboring panel's cut edge
 
 Type a whole number from **0 to 100** into **Opacity (%)** or use the arrows. The default is **20%**. A lower percentage makes the line fainter. At 0% both the line and its white backing disappear. The backing uses 70% of the selected opacity so the line also shows on dark images. The preview widens very thin lines for visibility. Print a small proof to judge visibility on your material.
 
-PDF marks are separate 0.20 mm vector strokes. TIFF and JPG marks blend into the outer bleed pixels, with length rounded to the nearest available pixel row. Marks need at least two panels, positive bleed and positive overlap. JPG compression affects blocks of eight rows. If the top or bottom mark cannot fit safely, the preview and preflight warn that marks will be skipped. Increase the bleed or DPI, or use PDF.
+PDF marks are separate 0.20 mm vector strokes. TIFF and JPG marks blend into the outer bleed pixels, with length rounded to the nearest available pixel row. Marks need at least two panels, positive bleed and positive overlap. JPG compression affects blocks of eight rows. If the top or bottom mark cannot fit safely, the preview and the Warnings tab say that marks will be skipped. Increase the bleed or DPI, or use PDF.
 
 **PDF page size and finished size.** The full PDF page includes the bleed and any visible marks. The TrimBox identifies the finished panel. It excludes the top and bottom bleed on every panel, the left bleed on the first panel and the right bleed on the last. It keeps all material needed at internal joins. This applies with marks on or off. If your print software uses the TrimBox, check that it does not remove the same bleed twice.
 
@@ -209,11 +238,15 @@ When switching RGB to CMYK, **Embed only** uses the same default ink separation 
 
 Rendering intents are Perceptual, Relative Colorimetric, Saturation, and Absolute Colorimetric. They affect conversion, not Embed only.
 
+### Color mode of the artwork
+
+**Artwork color**, at the top of the settings panel, shows what the current page is made of: CMYK, RGB, Gray, or a mix such as **CMYK + RGB**. Black text beside another mode doesn't count as a mix. **spot** means the page uses named colors, such as cut lines. Point at it to read their names. Swatches that nothing uses and hidden layers are left out. This is the source file, not the **Color** chosen for raster export.
+
 ## Presets and saved jobs
 
 ### Export presets
 
-Presets store bleed, overlap and its mode, overlap marks and their opacity, DPI, color mode, export mode and format, and ICC settings. Select a preset and click **Apply** to load it. **Save** stores the current export settings under a name, and **Delete** removes that preset.
+Presets store bleed, overlap and its mode, whether both are switched on, overlap marks and their opacity, DPI, color mode, export mode and format, and ICC settings. Select a preset and click **Apply** to load it. **Save** stores the current export settings under a name, and **Delete** removes that preset.
 
 Presets do **not** change panel widths, height, output name, or output folder. Use **Panels / Set**, **+ Panel**, or direct width editing to change the layout.
 
@@ -231,7 +264,7 @@ Saving accepts only `.artboard-job` and legacy `.artboard-job.json` filenames. T
 
 **Save job** and **Save As** remember the output folder shown in the bottom bar. You can keep the job file in one folder and print to another. To change a job’s destination, choose the folder and save the job again. If you clear the folder before saving, the app asks you to choose one before exporting.
 
-Older jobs without a saved destination open with the folder containing the job file. For example, opening `Print/Artwork.artboard-job` selects `Print`. Opening a job creates no output files or folders. Check the destination in export preflight, especially after copying a job to another computer. Older app versions ignore the new folder setting.
+Older jobs without a saved destination open with the folder containing the job file. For example, opening `Print/Artwork.artboard-job` selects `Print`. Opening a job creates no output files or folders. Check the output folder at the bottom before exporting, especially after copying a job to another computer. Older app versions ignore the new folder setting.
 
 Job files preserve source paths, page selection, output names, dimensions, panel widths, selection state and export settings. Keep the original artwork available because the job only links to it.
 
@@ -249,13 +282,13 @@ Artboard Cutter 1.7.2 opens older jobs. LED screen and Manual layouts use format
 
 ## Export safety and recovery
 
-Before exporting, preflight checks dimensions and formats, output names, folder write access, existing panel files, estimated disk usage, and large-raster memory requirements. The scale and stretch warning includes outside bleed. JPEG disk warnings use a conservative allowance for detailed images. The Activity Log also shows a typical size estimate.
+Before exporting, preflight checks dimensions and formats, output names, folder write access, existing panel files, estimated disk usage, and large-raster memory requirements. JPEG disk warnings use a conservative allowance for detailed images. The Activity Log also shows a typical size estimate.
 
-Preflight reopens selected artwork and checks current page sizes, including for saved and recovered queues. The app checks source identity, size, timestamps and a SHA-256 content fingerprint. Import, preflight and the final check before publication read source data in the background. These checks can take time on large files or network drives. Target dimensions stay as entered. Review the refreshed artwork before approving a change. A further change during export blocks publication. Missing sources are marked **Error**. You can choose to continue with the available files and retry missing files after restoring them.
+Preflight reopens selected artwork and checks current page sizes, including for saved and recovered queues. The app checks source identity, size, timestamps and a SHA-256 content fingerprint. Import, preflight and the final check before publication read source data in the background. These checks can take time on large files or network drives. Target dimensions stay as entered. Changed artwork is exported as it is now, and the final message says so. A further change during export blocks publication. Missing sources are marked **Error**. The other files are exported, and **Retry / Resume** exports the missing ones once they are back.
 
 Editing a completed row's export settings returns it to **Ready**. Unknown saved export modes and color choices are rejected before the current queue is replaced. If an export worker cannot start, the affected pending rows become **Interrupted** for retry.
 
-Preflight blocks changes to queued source artwork, including unchecked rows and pending imports. It lists each proposed replacement and deletion before export. Review numbered files carefully because unrelated files can match the same naming pattern. The affected job stops if a planned destination appears or an approved file changes. Newly discovered extra files are left alone.
+Preflight blocks changes to queued source artwork, including unchecked rows and pending imports. It asks once about all files that would be replaced or deleted. The Activity log has the full list. Review numbered files carefully because unrelated files can match the same naming pattern. The affected job stops if a planned destination appears or an approved file changes. Newly discovered extra files are left alone.
 
 Each artwork's full panel set is written to temporary staged files first. Verification checks applicable formats, dimensions, DPI, color modes, requested profiles and unexpected blank output. Raster PDF checks compare the decoded native image samples by checksum, the pixel grid and placement on the page. TIFF verification reads every strip back and compares a checksum of all pixels with the samples sent to the writer, including any alignment marks. Lossless PDF verification checks the original compressed JPEG and its profile, or the native image streams including the original premultiplied samples and both alpha masks. Distinct wide-gamut colors can look identical on a display. Review a visual proof before printing.
 
@@ -263,7 +296,7 @@ During export you can inspect rows. Queue edits and export settings stay locked.
 
 **Cancel export** stops at a safe processing boundary, including while checking staged files. Once the app starts replacing files, it finishes publishing or rolling back that panel set. Previously completed jobs remain available. Incomplete sets are discarded and unstarted jobs become **Interrupted**. **Retry / Resume** regenerates failed and interrupted jobs from the start of each file. Export stops before the worker starts if the initial recovery snapshot cannot be saved. Check unchecked rows for invalid panel counts as well as the recovery folder's write permissions.
 
-Each window's recovery file includes its own output folder. Recovery shows the destination and preflight confirms it again. For older snapshots without a destination, choose the folder before resuming. Selected jobs are saved as **Pending** before the worker starts. Later updates run in the background. Closing an idle window clears its own snapshot. If you cancel and close during export, the app keeps the interrupted queue for the next launch. If the recovery save fails, the window stays open. If you launch a saved job with an interrupted queue available, choose **Yes** to restore the interrupted queue or **No** to open the requested job and keep recovery available for later.
+Each window's recovery file includes its own output folder. Recovery shows the destination, and it is in the bar at the bottom. For older snapshots without a destination, choose the folder before resuming. Selected jobs are saved as **Pending** before the worker starts. Later updates run in the background. Closing an idle window clears its own snapshot. If you cancel and close during export, the app keeps the interrupted queue for the next launch. If the recovery save fails, the window stays open. If you launch a saved job with an interrupted queue available, choose **Yes** to restore the interrupted queue or **No** to open the requested job and keep recovery available for later.
 
 The legacy `artboard_cutter.py` command renders each panel directly at the same integer pixel dimensions used by the GUI. It keeps bleed on every side of each panel and reports any reduction in effective DPI needed for the raster memory budget. It refuses to replace existing panels unless you pass `--overwrite`. With that flag, review the destination first. All panels are staged before any replacement, and a conflict stops publication of the set.
 

@@ -55,12 +55,11 @@ class FloatingInspector(QFrame):
         self.canvas = studio.canvas
         self.contents = contents
         self.studio = studio
-        self.position = None
         self.handle = Handle(self)
         self.fold = studio.button("", "Collapse settings", self.toggle)
         self.focus_button = studio.button("", "Fit selected artwork",
                                           lambda: self.canvas.focus_artboard(animate=True), "fit")
-        self.dismiss = studio.button("", "Hide inspector   Ctrl+I", lambda: studio.show_inspector(False), "close")
+        self.dismiss = studio.button("", "Hide inspector   Ctrl+I", self.leave, "close")
         for button in (self.focus_button, self.fold, self.dismiss):
             button.setFixedSize(26, 26)
             button.setIconSize(QSize(15, 15))
@@ -76,6 +75,25 @@ class FloatingInspector(QFrame):
         layout.addWidget(contents, 1)
         self.canvas.installEventFilter(self)
         self.hide()
+
+    @property
+    def position(self):
+        """Where the user put the settings. One place for one artboard and for several."""
+        return self.studio.settings_position
+
+    @position.setter
+    def position(self, point):
+        self.studio.settings_position = point
+
+    def leave(self):
+        self.studio.show_inspector(False)
+
+    def tall(self):
+        return 396
+
+    def _room(self):
+        room = self.canvas.room
+        return min(max(1, self.canvas.height()-room.top()-room.bottom()-12), 40 if self.contents.isHidden() else self.tall())
 
     def set_title(self, name):
         self.handle.set_value("⠿  " + name, tooltip=f"{name}   ·   Drag to move, double-click to reset")
@@ -97,8 +115,9 @@ class FloatingInspector(QFrame):
         self.place()
 
     def clamp(self, point):
-        return QPoint(max(6, min(self.canvas.width()-self.width()-6, point.x())),
-                      max(6, min(self.canvas.height()-self.height()-6, point.y())))
+        room = self.canvas.room
+        return QPoint(max(room.left()+6, min(self.canvas.width()-room.right()-self.width()-6, point.x())),
+                      max(room.top()+6, min(self.canvas.height()-room.bottom()-self.height()-6, point.y())))
 
     def park(self, point):
         self.position = self.clamp(point)
@@ -106,12 +125,14 @@ class FloatingInspector(QFrame):
 
     def place(self, keep=False):
         w, h = self.canvas.width(), self.canvas.height()
-        self.setFixedSize(min(298, max(1, w-12)), min(max(1, h-12), 40 if self.contents.isHidden() else 396))
+        self.setFixedSize(min(298, max(1, w-12)), self._room())
         if self.position is not None or keep:
             self.move(self.clamp(self.position if self.position is not None else self.pos()))
             return
-        right, bottom = w - self.width() - 13, h - self.height() - 12
-        corners = [QPoint(right, 12), QPoint(13, 12), QPoint(right, bottom), QPoint(13, bottom)]
+        room = self.canvas.room
+        left, top = room.left() + 13, room.top() + 12
+        right, bottom = w - room.right() - self.width() - 13, h - room.bottom() - self.height() - 12
+        corners = [QPoint(right, top), QPoint(left, top), QPoint(right, bottom), QPoint(left, bottom)]
         scene = self.canvas.scene
         boxes = scene.visible(self.canvas) if scene.multi else {scene.active: self.canvas.page_rect()}
 
@@ -121,7 +142,7 @@ class FloatingInspector(QFrame):
             for key, box in boxes.items():
                 hit = area.intersected(box.toAlignedRect().adjusted(-6, -24, 6, 6))
                 if not hit.isEmpty():
-                    score += hit.width()*hit.height() * (50 if key == scene.active else 1)
+                    score += hit.width()*hit.height() * (50 if key == scene.active or key in self.canvas.selected_boards else 1)
             return score
 
         self.move(self.clamp(min(corners, key=overlap)))

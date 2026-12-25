@@ -20,6 +20,8 @@ from PySide6.QtWidgets import QApplication
 from src.artboard_cutter_core.jobs import startup_job_path
 from src.artboard_cutter_core.logging_config import get_logger
 from src.artboard_cutter_core.profiles import ArtworkProfile
+from src.artboard_cutter_desk import look
+from src.artboard_cutter_desk.window import Desk
 from src.artboard_cutter_ui.compat import (
     compute_panel_layout,
     compute_scale_matrix,
@@ -41,11 +43,11 @@ from src.artboard_cutter_ui.compat import (
 from src.artboard_cutter_ui.self_test import run_packaged_self_test
 from src.artboard_cutter_ui.window import Studio
 
-App = Studio
+App = Desk
 
 # Preserve the helper imports used by existing automation and print scripts.
 __all__ = [
-    "App", "ArtworkProfile", "Studio", "compute_panel_layout", "compute_scale_matrix",
+    "App", "ArtworkProfile", "Desk", "Studio", "compute_panel_layout", "compute_scale_matrix",
     "estimate_pixels", "export_artboards_streaming_from_src", "export_artboards_vector_uniform",
     "fmt_mm", "force_page_boxes", "main", "mm_to_pt", "normalize_export_mode",
     "normalize_overlap_mode", "open_pdf_robust", "overlap_mode_key", "parse_widths_list",
@@ -61,6 +63,7 @@ def main():
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("Artboard Cutter")
     app.setStyle("Fusion")
+    app.setFont(look.font())
     if "--self-test" in sys.argv:
         try:
             run_packaged_self_test(app)

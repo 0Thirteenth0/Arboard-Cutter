@@ -48,7 +48,7 @@ class Drawer(QFrame):
             tab.setFixedHeight(44)
         self.all_button = button("Select all", "Select all artboards   Ctrl+A", studio.select_all_boards)
         self.none_button = button("None", "Clear export selection", lambda: studio.select_artboard(False))
-        self.remove = button("Remove", "Remove highlighted rows", studio.remove_selected)
+        self.remove = button("Remove", "Remove highlighted rows   Del", studio.remove_selected)
         self.more = button("More", "Queue actions", self._commands)
         self.open_logs = button("Open logs folder", "Show persistent logs", studio.open_logs)
         self.fold = button("", "Collapse or expand", lambda: self.toggle(self.panel))
@@ -77,9 +77,10 @@ class Drawer(QFrame):
             ("Clear selection", lambda: w.select_artboard(False)),
             ("Add highlighted rows to export", lambda: tree.check(tree.selected_keys(), True)),
             ("Exclude highlighted rows", lambda: tree.check(tree.selected_keys(), False)),
+            ("Batch size…", w.batch_size),
             ("Rename    F2", lambda: w.rename(w.active) if w.active else None),
             ("Get Illustrator names", lambda: w.fetch_names()),
-            ("Remove highlighted rows", w.remove_selected),
+            ("Remove highlighted rows    Del", w.remove_selected),
             ("Clear queue", w.clear),
         ):
             menu.addAction(name, callback)

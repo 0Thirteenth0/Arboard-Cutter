@@ -11,6 +11,7 @@ from pathlib import Path
 from time import monotonic
 
 from .color_management import read_output_profile
+from .crop import check_crop
 from .cuts import build_layout
 from .errors import ExportCancelled, error_message
 from .export import ExportOptions, process_file
@@ -37,11 +38,11 @@ RETRY_STATES = frozenset({"Error", "Source missing", "Cancelled", "Processing", 
 def validate_profile(profile: ArtworkProfile, *, preview=False) -> ProfileExportValues:
     if profile.pending_panel_count is not None and not preview:
         raise ValueError('Apply the panel count before exporting, or restore the current count.')
-    bleed_mm = float(profile.bleed_mm)
+    bleed_mm = profile.active_bleed_mm
     widths_mm = parse_widths_list(profile.panel_widths)
     height_mm = float(profile.height_mm)
-    overlap_txt = profile.overlap_mm.strip()
-    overlap_mm = (2 * bleed_mm) if overlap_txt == "" else float(overlap_txt)
+    overlap_mm = profile.active_overlap_mm
+    marks = profile.overlap_marks and profile.bleed_on
     preserve_vectors = is_pdf_preserve_mode(profile.export_mode)
     dpi_txt = profile.dpi.strip()
     try:
@@ -74,13 +75,14 @@ def validate_profile(profile: ArtworkProfile, *, preview=False) -> ProfileExport
         raise ValueError("Choose a valid output ICC profile, or set ICC Handling to Off.")
     return ProfileExportValues(
         cuts=profile.cuts,
+        crop=check_crop(profile.crop),
         bleed_mm=values.bleed_mm,
         widths_mm=values.widths_mm,
         height_mm=values.height_mm,
         overlap_mm=values.overlap_mm,
         overlap_mode=values.overlap_mode,
-        overlap_marks=profile.overlap_marks,
-        overlap_mark_opacity=parse_mark_opacity(profile.overlap_mark_opacity) if profile.overlap_marks else 0,
+        overlap_marks=marks,
+        overlap_mark_opacity=parse_mark_opacity(profile.overlap_mark_opacity) if marks else 0,
         dpi=values.dpi,
         export_format=values.export_format,
         preserve_vectors=values.preserve_vectors,
@@ -101,7 +103,7 @@ def freeze_job(key: str, profile: ArtworkProfile) -> PendingExportJob:
 def export_options(job: PendingExportJob, directory: Path, plan=None, cancelled=None) -> ExportOptions:
     v = job.values
     return ExportOptions(
-        cuts=v.cuts,
+        cuts=v.cuts, crop=v.crop,
         output_name=job.output_name, page_index=job.page_index, output_root=directory,
         widths_mm=list(v.widths_mm), height_mm=v.height_mm, bleed_mm=v.bleed_mm,
         overlap_mm=v.overlap_mm, overlap_mode=v.overlap_mode, overlap_marks=v.overlap_marks,

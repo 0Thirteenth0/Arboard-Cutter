@@ -4,6 +4,7 @@ from dataclasses import replace
 from threading import Event
 from unittest.mock import patch
 
+import pymupdf as fitz
 from PIL import Image, ImageCms
 
 from src.artboard_cutter_core.export import process_file
@@ -15,7 +16,6 @@ class PrintTests(DesktopCase):
     def test_preflight_reports_all_checked_rows_in_a_single_log_update(self):
         w = self.w
         self.queue(*[self.row(self.png(f"Group{i:02}")) for i in range(15)])
-        w.confirm = lambda title, message: title != "Export preflight"
         with patch.object(w, "log", wraps=w.log) as record:
             w.export()
             self.wait()
@@ -54,7 +54,7 @@ class PrintTests(DesktopCase):
         self.wait()
         self.assertIn("same file", self.messages[-1][1])
         self.assertFalse(list(self.out.glob("*")))
-        self.assertNotIn("Export preflight", [title for title, text in self.messages])
+        self.assertEqual(len(self.messages), 1)
 
     def test_approved_icc_bytes_do_not_change_between_jobs(self):
         w = self.w
@@ -112,7 +112,7 @@ class PrintTests(DesktopCase):
             release.set()
             self.wait()
         self.assertEqual(path.read_bytes(), original)
-        self.assertNotIn("Approve file changes?", [title for title, text in self.messages])
+        self.assertNotIn("Replace existing files?", [title for title, text in self.messages])
         self.assertEqual(len(w.profiles), 2)
 
     def test_changed_output_after_approval_stops_publication(self):
@@ -126,7 +126,7 @@ class PrintTests(DesktopCase):
         reviewed = []
 
         def confirm(title, text):
-            if title == "Approve file changes?":
+            if title == "Replace existing files?":
                 reviewed.append(text)
                 target.write_bytes(b"modified")
             return True
@@ -134,8 +134,9 @@ class PrintTests(DesktopCase):
         with self.assertLogs("artboard_cutter.gui", logging.ERROR):
             w.export()
             self.wait()
-        self.assertIn("Replace  Wall_1.pdf", reviewed[0])
-        self.assertIn("Delete  Wall_3.pdf", reviewed[0])
+        self.assertIn("1 file will be replaced:\nWall_1.pdf", reviewed[0])
+        self.assertIn("1 extra numbered file will be deleted. Check that you don't need it:\nWall_3.pdf", reviewed[0])
+        self.assertEqual(len(reviewed), 1)
         self.assertEqual(target.read_bytes(), b"modified")
         self.assertEqual(extra.read_bytes(), b"keep")
         self.assertEqual(w.profile.output_status, "Error")
@@ -149,7 +150,9 @@ class PrintTests(DesktopCase):
         second.unlink()
         w.export()
         self.wait()
-        self.assertIn("Missing source artwork", [title for title, text in self.messages])
+        self.assertFalse(self.messages)
+        self.assertIn("1 artboard skipped because the file is missing", w.status.toolTip())
+        self.assertIn("Later.png", w.drawer.log.toPlainText())
         self.assertEqual([p.output_status for p in w.profiles.values()], ["Done", "Error"])
         first = (self.out / "Wall_1.pdf").read_bytes()
         second.write_bytes(content)
@@ -161,22 +164,46 @@ class PrintTests(DesktopCase):
         self.assertEqual(first, (self.out / "Wall_1.pdf").read_bytes())
         self.assertIn(a, w.profiles)
 
-    def test_missing_or_changed_sources_cannot_print_without_consent(self):
+    def test_missing_and_changed_sources_are_said_but_not_asked_about(self):
         w = self.w
         path = self.png("B")
-        self.queue(self.row(), self.row(path))
+        _, b = self.queue(self.row(), self.row(path))
+        w.confirm = lambda title, text: self.fail(title)
+        Image.new("RGB", (98, 47), (10, 200, 30)).save(path)
+        w.export()
+        self.wait()
+        self.assertIn("1 artboard had a changed file and used the new one", w.status.toolTip())
+        with fitz.open(self.out / "B_1.pdf") as doc:
+            self.assertEqual(doc[0].get_pixmap().pixel(5, 5), (10, 200, 30))
+        self.source.unlink()
         path.unlink()
+        w.set_directory(self.root / "nothing")
+        w.export()
+        self.wait()
+        self.assertIn("Source file is missing", self.messages[-1][1])  # there is nothing left to export
+        self.assertFalse(w.directory.exists())
+        self.assertEqual(w.canvas.scene.levels[b], "severe")
+
+    def test_many_existing_files_are_asked_about_once(self):
+        w = self.w
+        self.queue(*(self.row(self.png(f"Wall{i:02}")) for i in range(15)))
+        w.export()
+        self.wait()
+        asked = []
+        w.confirm = lambda title, text: asked.append((title, text)) or True
+        w.export()
+        self.wait()
+        (title, text), = asked
+        self.assertEqual(title, "Replace existing files?")
+        self.assertIn("30 files will be replaced", text)
+        self.assertIn("and 22 more", text)
+        self.assertIn("[REPLACE] Wall14_2.pdf", w.drawer.log.toPlainText())
+        self.assertTrue(all(p.output_status == "Done" for p in w.profiles.values()))
         w.confirm = lambda title, text: False
+        before = (self.out / "Wall00_1.pdf").stat().st_mtime_ns
         w.export()
         self.wait()
-        self.assertFalse(self.out.exists())
-        self.png("B")
-        requested = []
-        w.confirm = lambda title, text: requested.append(title) or False
-        w.export()
-        self.wait()
-        self.assertEqual(requested, ["Source artwork changed"])
-        self.assertFalse(self.out.exists())
+        self.assertEqual((self.out / "Wall00_1.pdf").stat().st_mtime_ns, before)
 
     def test_preflight_can_be_cancelled_while_hashing(self):
         w = self.w
@@ -199,23 +226,26 @@ class PrintTests(DesktopCase):
         self.assertTrue(w.run.isEnabled())
         self.assertFalse(self.messages)
 
-    def test_decline_changed_active_file_keeps_reviewable_layout(self):
+    def test_declining_to_replace_keeps_a_changed_file_reviewable(self):
         w = self.w
         self.queue()
         before = w.canvas.image.cacheKey()
         Image.new("RGB", (120, 80), (210, 80, 40)).save(self.source)
         requested = []
         w.confirm = lambda title, text: requested.append(title) or False
+        self.out.mkdir()
+        (self.out / "Wall_1.pdf").write_bytes(b"keep")
         w.export()
         self.wait()
-        self.assertEqual(requested, ["Source artwork changed"])
+        self.assertEqual(requested, ["Replace existing files?"])
+        self.assertEqual((self.out / "Wall_1.pdf").read_bytes(), b"keep")
         self.assertTrue(w.profile.source_changed)
         self.assertFalse(w.canvas.image.isNull())
         self.assertNotEqual(before, w.canvas.image.cacheKey())
         self.assertIsNotNone(w.canvas.options)
         self.assertEqual([p.width for p in w.canvas.panels], [18, 18])
         self.assertEqual(w.canvas.image.pixelColor(5, 5).getRgb()[:3], (210, 80, 40))
-        self.assertFalse(self.out.exists())
+        self.assertEqual(len(list(self.out.iterdir())), 1)
         self.assertIn("2 panels", w.run.toolTip())
         w.confirm = lambda title, text: True
         w.export()

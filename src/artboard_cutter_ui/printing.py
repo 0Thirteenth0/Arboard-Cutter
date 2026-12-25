@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-from collections import Counter
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -17,14 +16,18 @@ from src.artboard_cutter_core.batch import (
     run_batch,
 )
 from src.artboard_cutter_core.errors import ExportCancelled, error_message
-from src.artboard_cutter_core.layout import artwork_scale
+from src.artboard_cutter_core.preflight import combined_disk_space_warning
 from src.artboard_cutter_core.source_state import inspect_sources
 
 from .render_process import large_output, large_source
 
 
-def listing(values):
-    return "\n".join(values[:8]) + (f"\n…and {len(values)-8} more." if len(values) > 8 else "")
+def count_text(count, noun="artboard"):
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def listing(values, limit=8):
+    return "\n".join(values[:limit]) + (f"\n…and {len(values) - limit} more, see Activity log." if len(values) > limit else "")
 
 
 class PrintActions:
@@ -33,6 +36,8 @@ class PrintActions:
         self._cancel = Event()
         self._batch = ()
         self._plans = {}
+        self._short_of_space = ""
+        self._updated = 0  # files that were saved again since they were added
 
     def worker_event(self, event):
         kind, *args = event
@@ -47,9 +52,12 @@ class PrintActions:
             key, state, validation = args
             self.profiles[key].output_status = state
             self.profiles[key].validation_state = validation
+            if state == "Error":
+                self.profiles[key].warn_again("failed")
             if state == "Done":
                 self.profiles[key].source_changed = False
             self.tree.refresh(key)
+            self.check_issues()  # its glow turns green as soon as it is exported
             self.schedule_recovery()
 
     def _run(self):
@@ -68,10 +76,10 @@ class PrintActions:
         if self.busy:
             return False
         if self.select_after_imports:
-            self._status("Wait for all artboards to load before exporting.", temporary=True)
+            self._status("Wait for all artboards to load before exporting.", True, temporary=True)
             return False
         if self.canvas.editing_gesture:
-            self._status("Release the mouse or press Esc before exporting.", temporary=True)
+            self._status("Release the mouse or press Esc before exporting.", True, temporary=True)
             return False
         return True
 
@@ -80,7 +88,7 @@ class PrintActions:
             return
         keys = self.tree.retryable.copy()
         if not keys:
-            self._status("There are no failed or interrupted jobs.", temporary=True)
+            self._status("There are no failed or interrupted jobs.", True, temporary=True)
             return
         if self.drafts_ready(keys, counts=True):
             self.tree.replace_checked(keys)
@@ -149,7 +157,7 @@ class PrintActions:
         try:
             self._check_cancelled()
             pages, self._large_print = result
-            missing, changed, stretch = [], [], []
+            missing, changed = [], 0
             for job in self._batch:
                 key = job.iid
                 p = self.profiles[key]
@@ -169,30 +177,17 @@ class PrintActions:
                         self._title()
                         self.preview(key)
                         # The preview may carry the revision just inspected.
-                        # Restore its layout even if the operator declines it.
+                        # Restore its layout.
                         self._refresh()
-                if p.source_changed:
-                    changed.append(f"{p.file_name}  ({p.original_size_label()})")
-                v = job.values
-                x, y, distorted = artwork_scale(v.widths_mm, v.height_mm, v.bleed_mm,
-                                                 p.original_width_mm, p.original_height_mm)
-                if distorted:
-                    stretch.append(f"{job.output_name}   X {x:.1%} / Y {y:.1%}")
+                self.canvas.cache.pictures[key] = pages[key].pictures
+                changed += p.source_changed
             self.schedule_recovery()
             if missing:
                 paths = list(dict.fromkeys(missing))
                 self.log("[ERROR] Missing artwork:\n" + "\n".join(paths))
                 if not pages:
                     raise ValueError(f"Source file is missing: {paths[0]}\nRestore it and use Retry / Resume.")
-                self._review("Missing source artwork", listing(paths) +
-                             f"\n\nSkip {len(missing)} unavailable job(s) and continue with {len(pages)}?")
-            if changed:
-                self._review("Source artwork changed", listing(changed) +
-                             "\n\nKeep the target dimensions and use the updated artwork? Choose No to review it first.")
-            if stretch:
-                self._review("Non-uniform artwork stretch", listing(stretch) +
-                             "\n\nThese jobs scale differently on X and Y. Continue with the requested dimensions?")
-            self._skipped = len(missing)
+            self._skipped, self._updated = len(missing), changed
             self._batch = tuple(job for job in self._batch if job.iid in pages)
             self.workers.start(
                 partial(inspect_outputs, self._destination, self._batch, self._sources, self._check_cancelled),
@@ -212,23 +207,9 @@ class PrintActions:
             self._large_print |= any(large_output(estimate) for _, estimate in estimates)
             self._plans = {job.iid: replace(plans[job.iid], source=(job.source_path, pages[job.iid].revision))
                            for job in self._batch}
-            details = preflight_summary(self._destination, estimates, self.log)
-            labels = {"pdf": "Raster PDF", "tif": "TIFF", "jpg": "JPG"}
-            formats = Counter("Lossless PDF" if job.values.preserve_vectors else labels[job.values.export_format]
-                              for job in self._batch)
-            details += "\nArtboards by format: " + ", ".join(f"{n} × {fmt}" for fmt, n in formats.items())
-            self._review("Export preflight", details + "\n\nContinue with export?")
-            changes = []
-            for plan in plans.values():
-                changes.extend(f"Replace  {rev.path.name}" for rev in plan.existing)
-                changes.extend(f"Delete  {rev.path.name}" for rev in plan.stale)
-            for start in range(0, len(changes), 12):
-                subset = changes[start:start + 12]
-                self._review(
-                    "Approve file changes?",
-                    f"Files {start+1}–{start+len(subset)} of {len(changes)} in {self._destination}\n\n"
-                    + "\n".join(subset) + "\n\nExtra numbered files may be unrelated. Approve these changes?",
-                )
+            preflight_summary(self._destination, estimates, self.log)
+            self._approve_changes(plans.values())
+            self._short_of_space = combined_disk_space_warning([estimate for _, estimate in estimates])
             self._checkpointing = True
             self._status("Saving a recovery checkpoint…")
             write = self.snapshot(self._plans)
@@ -236,6 +217,22 @@ class PrintActions:
         except Exception as exc:
             logging.getLogger(__name__).debug("Output review interrupted", exc_info=True)
             self._stop_printing(exc)
+
+    def _approve_changes(self, plans):
+        """The only question of an export, and it comes once for all files."""
+        replaced = [rev.path.name for plan in plans for rev in plan.existing]
+        deleted = [rev.path.name for plan in plans for rev in plan.stale]
+        if not replaced and not deleted:
+            return
+        self.log("\n".join([*(f"[REPLACE] {name}" for name in replaced), *(f"[DELETE] {name}" for name in deleted)]))
+        parts = [f"In {self._destination}"]
+        if replaced:
+            parts.append(f"{count_text(len(replaced), 'file')} will be replaced:\n{listing(replaced)}")
+        if deleted:
+            parts.append(f"{count_text(len(deleted), 'extra numbered file')} will be deleted. "
+                         f"Check that you don't need {'it' if len(deleted) == 1 else 'them'}:\n{listing(deleted, 20)}")
+        parts.append("Continue?")
+        self._review("Replace existing files?" if replaced else "Delete extra files?", "\n\n".join(parts))
 
     def _checkpointed(self, result, error):
         self._checkpointing = False
@@ -249,7 +246,7 @@ class PrintActions:
             self.persist()
             self.progress.setRange(0, len(self._batch))
             self.progress.setValue(0)
-            self._status(f"Exporting {len(self._batch)} job(s)…")
+            self._status(self._short_of_space or f"Exporting {len(self._batch)} job(s)…", bool(self._short_of_space))
             args = self._batch, self._plans, self._destination
             if self._large_print:
                 operation = partial(self.workers.renderer.call, "export", *args,
@@ -272,6 +269,10 @@ class PrintActions:
             text = f"{result.completed} completed · {failed} failed. See Activity log."
         else:
             text = f"Verified and exported {result.completed} job{'s' if result.completed != 1 else ''}."
+        if self._skipped:
+            text += f" {count_text(self._skipped)} skipped because the file is missing."
+        if self._updated:
+            text += f" {count_text(self._updated)} had a changed file and used the new one."
         self.log(f"{text}  {self._destination}")
         self._finish_printing()
         self._status(text, bool(failed) or result.cancelled)

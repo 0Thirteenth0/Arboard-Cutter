@@ -13,6 +13,7 @@ from typing import BinaryIO
 import numpy as np
 import tifffile
 
+from .crop import WHOLE, Crop, span
 from .cuts import Cuts, build_layout
 from .errors import ExportCancelled
 from .lossless_png import read_lossless_png
@@ -386,6 +387,7 @@ def export_lossless_image_pdf(
     overlap_marks: bool = False,
     overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
     cuts: Cuts | None = None,
+    crop: Crop | None = None,
 ) -> list[Path]:
     """Split TIFF or PNG pixels into PDF panels without resampling or color conversion."""
 
@@ -400,11 +402,18 @@ def export_lossless_image_pdf(
     panel_layout, target_width_mm, _ = build_layout(widths_mm, height_mm, bleed_mm, overlap_mm, overlap_mode, cuts)
     target_width_pt = mm_to_pt(target_width_mm)
     target_height_pt = mm_to_pt(height_mm + 2 * bleed_mm)
-    final_paths = build_output_paths(outdir, base_name, len(panel_layout), "pdf", preserve_vectors=True)
+    final_paths = list(output_plan.final_paths) if output_plan else build_output_paths(outdir, base_name, len(panel_layout), "pdf", preserve_vectors=True)
 
     source_type = "PNG" if source_path.suffix.lower() == ".png" else "TIFF"
     with _native_image(source_path, page_index) as (layout, aspect, blocks):
-        width, bits = layout.width, layout.bits
+        bits = layout.bits
+        # The kept part in source pixels. A side may lie between two of them.
+        left, top, right, bottom = crop or WHOLE
+        left, right = left * layout.width, right * layout.width
+        top, bottom = top * layout.height, bottom * layout.height
+        width, height = right - left, bottom - top
+        across, down = span(crop)
+        aspect *= across / down
         artwork_width_pt = target_width_pt
         if fit_mode != "stretch":
             # Fit the physical page, including the pixel aspect ratio, without
@@ -442,17 +451,18 @@ def export_lossless_image_pdf(
                     )
 
                 x_scale = artwork_width_pt / width
-                y_scale = target_height_pt / layout.height
+                y_scale = target_height_pt / height
                 for panel, stage_path in zip(panel_layout, outputs.stage_paths, strict=True):
                     check_cancelled()
                     panel_x0_pt = mm_to_pt(panel.outer_left)
                     panel_x1_pt = mm_to_pt(panel.outer_right)
-                    pixel_x0 = max(0, math.floor(_pixel_edge(panel_x0_pt / artwork_width_pt * width)))
-                    pixel_x1 = min(width, math.ceil(_pixel_edge(panel_x1_pt / artwork_width_pt * width)))
+                    pixel_x0 = max(0, math.floor(_pixel_edge(left + panel_x0_pt / artwork_width_pt * width)))
+                    pixel_x1 = min(math.ceil(_pixel_edge(right)),
+                                   math.ceil(_pixel_edge(left + panel_x1_pt / artwork_width_pt * width)))
                     y0 = mm_to_pt(panel.outer_top) if cuts else 0
                     y1 = mm_to_pt(panel.outer_bottom) if cuts else target_height_pt
-                    pixel_y0 = max(0, math.floor(_pixel_edge(y0 / y_scale)))
-                    pixel_y1 = min(layout.height, math.ceil(_pixel_edge(y1 / y_scale)))
+                    pixel_y0 = max(0, math.floor(_pixel_edge(top + y0 / y_scale)))
+                    pixel_y1 = min(math.ceil(_pixel_edge(bottom)), math.ceil(_pixel_edge(top + y1 / y_scale)))
                     if pixel_x0 >= pixel_x1 or pixel_y0 >= pixel_y1:
                         raise ValueError(f"Panel {panel.index} lies outside the fitted {source_type} artwork.")
                     # As in vector placement, center a partial height-fit crop
@@ -473,13 +483,13 @@ def export_lossless_image_pdf(
                             page_width_pt=panel_x1_pt - panel_x0_pt,
                             page_height_pt=y1 - y0,
                             pixel_y0=pixel_y0,
-                            image_y_pt=y1 - pixel_y1 * y_scale if cuts else 0,
-                            image_height_pt=(pixel_y1 - pixel_y0) * y_scale if cuts else None,
+                            image_y_pt=y1 - (pixel_y1 - top) * y_scale if cuts or crop else 0,
+                            image_height_pt=(pixel_y1 - pixel_y0) * y_scale if cuts or crop else None,
                             trim=panel.trim if cuts else finished_trim_box(
                                 panel_x1_pt - panel_x0_pt, target_height_pt, bleed_mm,
                                 first=panel.index == 1, last=panel.index == len(panel_layout),
                             ),
-                            image_x_pt=pixel_x0 * x_scale - panel_x0_pt + margin,
+                            image_x_pt=(pixel_x0 - left) * x_scale - panel_x0_pt + margin,
                             image_width_pt=(pixel_x1 - pixel_x0) * x_scale,
                             margin_pt=margin,
                             marks=marks,

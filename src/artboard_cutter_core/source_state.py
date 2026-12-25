@@ -5,8 +5,10 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .artwork_colors import ArtworkColors
 from .concurrency import PDF_OPERATION_LOCK
 from .pdf_io import open_pdf_robust
+from .picture_quality import Picture, read_pictures
 from .units import pt_to_mm
 
 
@@ -64,11 +66,14 @@ class SourcePage:
     width_mm: float
     height_mm: float
     page_count: int
+    colors: ArtworkColors | None = None  # read with the preview only
+    pictures: tuple[Picture, ...] = ()
 
     @classmethod
     def from_page(cls, revision, page, page_count):
         rect = page.rect
-        return cls(revision, pt_to_mm(rect.width), pt_to_mm(rect.height), page_count)
+        return cls(revision, pt_to_mm(rect.width), pt_to_mm(rect.height), page_count,
+                   pictures=read_pictures(page))
 
 
 @dataclass(eq=False)

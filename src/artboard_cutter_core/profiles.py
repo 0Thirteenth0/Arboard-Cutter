@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .concurrency import PDF_OPERATION_LOCK
+from .crop import Crop, span
 from .cuts import Cuts
 from .illustrator_integration import get_illustrator_artboard_names
 from .layout import parse_widths_list
@@ -60,8 +61,26 @@ class ArtworkProfile:
     # Draft text typed into Panels. Only Set changes the requested widths.
     pending_panel_count: str | None = None
     cuts: Cuts | None = None
+    # The part of the page to print, see crop.py. The source file stays whole.
+    crop: Crop | None = None
     # Workspace only. Never add this offset to an artwork crop or a print sheet.
     canvas_position: tuple[float, float] | None = None
+    # Off prints without bleed and overlap. The typed values stay for when it is on again.
+    bleed_on: bool = True
+    # Boothworks: what the panels of a planned wall are called, from left to right. Shown while there are as many, print files are named after the artwork.
+    panel_names: tuple[str, ...] = ()
+    # Codes of the warnings, see issues.py, that don't matter for this artboard.
+    dismissed: tuple[str, ...] = ()
+
+    @property
+    def active_bleed_mm(self) -> float:
+        return float(self.bleed_mm) if self.bleed_on else 0.0
+
+    @property
+    def active_overlap_mm(self) -> float:
+        if not self.bleed_on:
+            return 0.0
+        return float(self.overlap_mm) if self.overlap_mm.strip() else 2 * self.active_bleed_mm
 
     def refresh_source(self, page: SourcePage) -> bool:
         """Refresh the reference size without changing requested panel sizes."""
@@ -76,13 +95,26 @@ class ArtworkProfile:
         self.source_page_count = page.page_count
         if changed:
             self.source_changed = True
+            self.warn_again("changed")
             self.mark_edited()
         return changed
+
+    def warn_again(self, code: str) -> None:
+        """It happened once more, so an earlier dismissal doesn't cover it."""
+        self.dismissed = tuple(c for c in self.dismissed if c != code)
 
     def mark_edited(self) -> None:
         self.validation_state = "pending"
         if self.output_status == "Done":
             self.output_status = "Ready"
+
+    @property
+    def artwork_size_mm(self) -> tuple[float | None, float | None]:
+        """The part of the source that prints, as large as it is in the file."""
+        if self.original_width_mm is None or self.original_height_mm is None:
+            return None, None
+        across, down = span(self.crop)
+        return self.original_width_mm * across, self.original_height_mm * down
 
     @property
     def file_name(self) -> str:
@@ -117,8 +149,10 @@ class ArtworkProfile:
     def reset_size_to_original(self) -> bool:
         if self.original_width_mm is None or self.original_height_mm is None:
             return False
-        width = str(self.original_width_mm).removesuffix(".0")
-        height = str(self.original_height_mm).removesuffix(".0")
+        sides = self.artwork_size_mm
+        if self.crop:
+            sides = (round(side, 4) for side in sides)
+        width, height = (str(side).removesuffix(".0") for side in sides)
         if self.cuts or (self.panel_widths, self.height_mm) != (width, height):
             self.mark_edited()
         self.cuts = None
@@ -194,6 +228,7 @@ def make_unique_output_names(names: list[str]) -> list[str]:
 def create_artwork_profiles(
     file_path: Path,
     *,
+    bleed_on: bool = True,
     bleed_mm: str = "0",
     overlap_mm: str = "0",
     overlap_mode: str = "Shared",
@@ -214,6 +249,7 @@ def create_artwork_profiles(
         return _create_artwork_profiles_locked(
             file_path,
             revision=revision,
+            bleed_on=bleed_on,
             bleed_mm=bleed_mm,
             overlap_mm=overlap_mm,
             overlap_mode=overlap_mode,
@@ -235,6 +271,7 @@ def _create_artwork_profiles_locked(
     file_path: Path,
     *,
     revision: str,
+    bleed_on: bool = True,
     bleed_mm: str = "0",
     overlap_mm: str = "0",
     overlap_mode: str = "Shared",
@@ -276,6 +313,7 @@ def _create_artwork_profiles_locked(
                 source_page_count=page_count,
                 original_width_mm=pt_to_mm(rect.width),
                 original_height_mm=pt_to_mm(rect.height),
+                bleed_on=bleed_on,
                 bleed_mm=bleed_mm,
                 overlap_mm=overlap_mm,
                 overlap_mode=overlap_mode,

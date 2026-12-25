@@ -152,22 +152,22 @@ class NavigationTests(DesktopCase):
             self.assertEqual(c.zoom, 1)
             self.assertEqual(w.tree.checked, {self.b})
 
-    def test_move_snaps_at_five_screen_pixels_and_alt_bypasses(self):
+    def test_move_snaps_at_eight_screen_pixels_and_ctrl_leaves_it_out(self):
         c = self.c
         positions = c.scene.visible(c)
         a, b = positions[self.a], positions[self.b]
         stacked = abs(a.left() - b.left()) < 1
         pos = c.scene.header(b, c.scale).center().toPoint()
         delta = QPoint(3, -22) if stacked else QPoint(-22, 3)
-        for modifier, expected in [(NONE, 0.), (Qt.KeyboardModifier.AltModifier, 3.)]:
-            QTest.mousePress(c, LEFT, modifier, pos)
+        for modifier, expected in [(NONE, 0.), (Qt.KeyboardModifier.ControlModifier, 3.)]:
+            QTest.mousePress(c, LEFT, NONE, pos)  # Ctrl counts once the drag is going
             QTest.mouseRelease(c, LEFT, modifier, pos + delta)
             change = c.scene.visible(c)[self.b].topLeft() - b.topLeft()
             self.assertAlmostEqual(change.x() if stacked else change.y(), expected)
         self.assertEqual(self.w.tree.checked, {self.a})
         align = Alignment({"x": QRectF(0, 0, 10, 10), "y": QRectF(50, 50, 8, 8)}, {"x"})
         self.assertEqual(align.move(QPointF(39, 50), 2., True), QPointF(40, 50))
-        self.assertEqual(align.move(QPointF(39, 50), 6., True), QPointF(39, 50))
+        self.assertEqual(align.move(QPointF(39, 50), 9., True), QPointF(39, 50))
 
     def test_real_double_click_sequence_on_empty_canvas_keeps_export_selection(self):
         c = self.c

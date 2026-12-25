@@ -11,6 +11,7 @@ from pathlib import Path
 import pymupdf as fitz
 from PIL import Image
 
+from .crop import span
 from .pdf_io import panel_placement, pdf_image_matrix
 from .verification import JpegPdfSpec, validate_source_profile
 
@@ -114,12 +115,18 @@ class JpegDocument:
     def convert_to_pdf(self):
         return self.as_pdf().tobytes(garbage=1)
 
-    def place(self, out, width, height, trim, *, left, artwork_width, sheet=None, artwork_height=None):
+    def place(self, out, width, height, trim, *, left, artwork_width, sheet=None, artwork_height=None, crop=None):
         """Clip the original JPEG to a panel without a second scaled form."""
         out.insert_pdf(self.as_pdf())
         page = out[0]
         page.set_mediabox(fitz.Rect(0, 0, width, height))
         x, y, w, h, clip = panel_placement(page, width, height, trim, left, artwork_width, sheet, artwork_height)
+        if crop:
+            # Place the whole image. The page only shows the kept part of it.
+            left_share, _, _, bottom_share = crop
+            across, down = span(crop)
+            w, h = w / across, h / down
+            x, y = x - left_share * w, y - (1 - bottom_share) * h
         matrix = pdf_image_matrix(w, h, x, y_pt=y)
         name = page.get_images()[0][7]
         content = f"q\n{clip}{matrix}\n{self._orientation}\n/{name} Do\nQ\n"

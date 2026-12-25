@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pymupdf as fitz
 
+from .crop import Crop, crop_pdf_page, span
 from .cuts import Cuts, build_layout
 from .errors import ExportCancelled
 from .jpeg_pdf import jpeg_for_export
@@ -394,6 +395,7 @@ def export_artboards_vector_uniform(
     overlap_marks: bool = False,
     overlap_mark_opacity: int = DEFAULT_MARK_OPACITY,
     cuts: Cuts | None = None,
+    crop: Crop | None = None,
 ):
     fit_mode = str(fit_mode or "stretch").strip().lower()
     if fit_mode not in {"stretch", "width", "height"}:
@@ -415,7 +417,7 @@ def export_artboards_vector_uniform(
                     base_name=base_name, outdir=outdir, fit_mode=fit_mode, overwrite=overwrite,
                     cleanup_stale=cleanup_stale, cancel_check=cancel_check, verify_outputs=verify_outputs,
                     log_cb=log_cb, output_plan=output_plan, overlap_marks=overlap_marks,
-                    overlap_mark_opacity=overlap_mark_opacity, cuts=cuts,
+                    overlap_mark_opacity=overlap_mark_opacity, cuts=cuts, crop=crop,
                 )
             stream = getattr(src_doc, "stream", None)
             if stream and stream[:8] == b"\x89PNG\r\n\x1a\n":
@@ -424,6 +426,7 @@ def export_artboards_vector_uniform(
                 raise ValueError("Open the original TIFF file by path to preserve its samples in Lossless PDF.")
             working_doc = temporary_docs.enter_context(fitz.open("pdf", src_doc.convert_to_pdf()))
 
+        crop_pdf_page(working_doc, page_index, crop)
         page = working_doc.load_page(page_index)
         src_rect = page.rect
         rotation = page.rotation
@@ -433,9 +436,12 @@ def export_artboards_vector_uniform(
         target_h_mm = height_mm + 2 * bleed_eff
         target_w_pt = mm_to_pt(target_w_mm)
         target_h_pt_requested = mm_to_pt(target_h_mm)
-        final_paths = build_output_paths(outdir, base_name, len(panel_layout), "pdf", preserve_vectors=True)
+        final_paths = list(output_plan.final_paths) if output_plan else build_output_paths(outdir, base_name, len(panel_layout), "pdf", preserve_vectors=True)
 
-        aspect = jpeg.aspect if jpeg is not None else src_rect.width / src_rect.height
+        aspect = src_rect.width / src_rect.height
+        if jpeg is not None:
+            across, down = span(crop)
+            aspect = jpeg.aspect * across / down
         if math.isclose(aspect, target_w_pt / target_h_pt_requested, rel_tol=2e-7):
             aspect = target_w_pt / target_h_pt_requested
         target_h_pt = target_w_pt / aspect if fit_mode == "width" else target_h_pt_requested
@@ -509,7 +515,7 @@ def export_artboards_vector_uniform(
                     )
                     if jpeg is not None:
                         out_page = jpeg.place(out, w_t, h_t, trim, left=x0_t, artwork_width=artwork_width,
-                                              sheet=sheet, artwork_height=target_h_pt)
+                                              sheet=sheet, artwork_height=target_h_pt, crop=crop)
                     else:
                         out_page = out.new_page(width=w_t, height=h_t)
                         _place_pdf_panel(

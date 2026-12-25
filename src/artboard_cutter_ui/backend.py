@@ -10,14 +10,18 @@ from pathlib import Path
 import pymupdf as fitz
 from PIL import Image
 
+from src.artboard_cutter_core.artwork_colors import ArtworkColors, read_colors
 from src.artboard_cutter_core.batch import export_options, freeze_job
 from src.artboard_cutter_core.concurrency import PDF_OPERATION_LOCK
+from src.artboard_cutter_core.crop import crop_pdf_page, crop_rect, span
 from src.artboard_cutter_core.errors import ExportCancelled
 from src.artboard_cutter_core.export import ExportOptions, process_file
 from src.artboard_cutter_core.lossless_png import inspect_lossless_png
 from src.artboard_cutter_core.lossless_tiff_pdf import inspect_lossless_tiff
 from src.artboard_cutter_core.output_io import OutputPlan, build_output_paths
 from src.artboard_cutter_core.pdf_io import checked_png_page, open_pdf_robust
+from src.artboard_cutter_core.picture_quality import Picture
+from src.artboard_cutter_core.plain_tiles import join_plain_tiles
 from src.artboard_cutter_core.preflight import estimate_export_job
 from src.artboard_cutter_core.profiles import (
     ArtworkProfile,
@@ -59,6 +63,8 @@ class Document:
     profile: ArtworkProfile
     image: Image.Image
     lossless_error: str = ""
+    colors: ArtworkColors | None = None
+    pictures: tuple[Picture, ...] = ()
 
 
 def _native_image(path: Path, page: int):
@@ -74,8 +80,11 @@ def _native_image(path: Path, page: int):
 
 
 def load_document(path: Path, page: int = 0, *, preview_only=False, cancelled=None,
-                  sample_layout=False, max_pixels=1600) -> Document:
-    """Load only the requested zero-based page, using the production print appearance."""
+                  sample_layout=False, max_pixels=1600, crop=None, with_colors=False) -> Document:
+    """Load only the requested zero-based page, using the production print appearance.
+
+    A crop limits the image. The profile always describes the whole page.
+    """
     path = path.expanduser().resolve(strict=True)
     if path.suffix.lower() not in {".pdf", ".ai", ".jpg", ".jpeg", ".png", ".tif", ".tiff"}:
         raise ValueError("Choose PDF, PDF-compatible AI, JPEG, PNG or TIFF artwork.")
@@ -85,14 +94,22 @@ def load_document(path: Path, page: int = 0, *, preview_only=False, cancelled=No
             raise ExportCancelled("Preview superseded.")
         if not 0 <= page < doc.page_count:
             raise ValueError(f"Choose a page between 1 and {doc.page_count}.")
+        info = SourcePage.from_page(revision, doc.load_page(page), doc.page_count)
+        if doc.is_pdf:
+            join_plain_tiles(doc)
+            crop_pdf_page(doc, page, crop)
         with (
             printable_page(doc, page) as (prepared, index),
             checked_png_page(prepared.load_page(index), path, cancelled) as (source, _),
         ):
-            info = SourcePage.from_page(revision, source, doc.page_count)
-            scale = preview_render_scale(max(source.rect.width, source.rect.height), max_pixels=max_pixels)
-            pixmap = print_pixmap(source, matrix=fitz.Matrix(scale, scale), alpha=False)
+            area = source.rect if doc.is_pdf else crop_rect(source.rect, crop)
+            # A small part needs more detail than the whole page.
+            scale = preview_render_scale(max(area.width, area.height), max_pixels=max_pixels,
+                                         max_scale=2.0 / max(span(crop)))
+            clip = {"clip": area} if crop and not doc.is_pdf else {}
+            pixmap = print_pixmap(source, matrix=fitz.Matrix(scale, scale), alpha=False, **clip)
             image = pixmap_to_pil(pixmap)
+            colors = read_colors(path, source, page, cancelled) if with_colors else None
     lossless_error = ""
     try:
         if not preview_only:
@@ -115,7 +132,7 @@ def load_document(path: Path, page: int = 0, *, preview_only=False, cancelled=No
         profile.overlap_mm = "40"
         profile.overlap_marks = True
     profile.apply_export_mode_rules()
-    return Document(profile, image, lossless_error)
+    return Document(profile, image, lossless_error, colors, info.pictures)
 
 
 def validate(profile: ArtworkProfile) -> ExportOptions:

@@ -29,6 +29,7 @@ from src.artboard_cutter_core.recovery import (
 )
 from src.artboard_cutter_core.settings import (
     EXPORT_PRESET_FIELDS,
+    SWITCHES,
     AppSettings,
     default_output_dir,
     load_settings,
@@ -37,10 +38,12 @@ from src.artboard_cutter_core.settings import (
 
 from .editor import EDIT_FIELDS
 
+RECOVER = "Recover previous session?"
 JOB_FILTER = "Artboard Cutter jobs (*.artboard-job *.artboard-job.json);;Legacy jobs (*.artboard-job.json)"
 
 # All values here are immutable. Ignore probe metadata, preview and batch status.
-_row_state = attrgetter("file_path", "source_page_index", "output_name", "selected", "canvas_position", *EDIT_FIELDS)
+_row_state = attrgetter("file_path", "source_page_index", "output_name", "selected", "canvas_position", "dismissed",
+                        *EDIT_FIELDS)
 
 
 def _job_state(rows, directory):
@@ -142,6 +145,8 @@ class Session:
 class JobActions:
     """User-facing actions for saving jobs, presets and interrupted work."""
 
+    job_folder = None  # where job dialogs start, when a booth is open in Boothworks
+
     def setup_session(self):
         self.session = Session(lambda text: self.workers.publish("log", text))
         self.recover_timer = QTimer(self, singleShot=True, interval=500)
@@ -153,6 +158,7 @@ class JobActions:
         self.job_busy = False
 
     def schedule_recovery(self):
+        self.check_issues()
         if self._closing or self._checkpointing:
             return
         # Debounce typing. During a sustained import or print, record progress
@@ -221,12 +227,14 @@ class JobActions:
                 lock.close()
                 finish()
                 return
-            message = (f"Restore {len(profiles)} item(s) starting with {profiles[0].source_file_name}?\n\n"
-                       + (f"Output folder: {folder}" if folder else "Choose a folder before resuming."))
-            message += (f"\n\nChoose No to open {requested.name} and keep recovery for later." if requested else
-                        "\n\nChoose No to discard this interrupted queue.")
+            first, more = profiles[0].source_file_name, len(profiles) - 1
+            what = f"{first} and {more} more were" if more else f"{first} was"
+            message = (f"{what} open when Artboard Cutter stopped without saving. Bring {'them' if more else 'it'} back?\n\n"
+                       + (f"Output folder: {folder}" if folder else "No output folder was chosen yet."))
+            message += (f"\n\nNo opens {requested.name} and keeps this work for later." if requested else
+                        "\n\nNo deletes this unsaved work.")
             try:
-                if self.confirm("Recover previous session?", message):
+                if self.confirm(RECOVER, message):
                     self.session.lock, self.session.path = lock, lock.path
                 elif not requested:
                     lock.path.unlink(missing_ok=True)
@@ -244,7 +252,7 @@ class JobActions:
             self.job_busy = False
             self.set_directory(Path(folder) if folder else None)
             self.replace_queue(profiles)
-            self._status("Recovered queue. Use Retry / Resume for interrupted jobs.", temporary=True)
+            self._status("Your unsaved work is back. Exports that stopped can go on with Retry / Resume.", temporary=True)
 
         self.workers.start(find, found)
 
@@ -272,7 +280,7 @@ class JobActions:
         if self.busy:
             return
         if self.canvas.editing_gesture:
-            self._status("Release the mouse or press Esc before saving.", temporary=True)
+            self._status("Release the mouse or press Esc before saving.", True, temporary=True)
             return
         if self.pending:
             self.save_after_imports = partial(self.save_job_dialog, save_as=save_as)
@@ -287,7 +295,7 @@ class JobActions:
             return
         name = current.path.name if current else "Artwork.artboard-job"
         try:
-            folder = (self.directory or default_output_dir()).expanduser().absolute()
+            folder = (self.job_folder or self.directory or default_output_dir()).expanduser().absolute()
             # A native Windows dialog falls back to the process directory
             # when the proposed parent does not exist yet.
             folder.mkdir(parents=True, exist_ok=True)
@@ -322,7 +330,7 @@ class JobActions:
 
     def load_job_dialog(self):
         if not self.busy:
-            name, _ = QFileDialog.getOpenFileName(self, "Load job", "", JOB_FILTER + ";;All files (*.*)")
+            name, _ = QFileDialog.getOpenFileName(self, "Load job", str(self.job_folder or ""), JOB_FILTER + ";;All files (*.*)")
             if name:
                 self.load_job_path(Path(name))
 
@@ -330,6 +338,10 @@ class JobActions:
         if not self.busy:
             path = Path(path).absolute()
             self._job_operation(partial(_open_document, path, self.session.legacy), "load", path)
+
+    def loaded_output(self, path, folder):
+        """Where a loaded job prints. Boothworks keeps it inside the open booth."""
+        return folder
 
     def _job_operation(self, fn, verb, path, *, saved_state=None):
         self.job_busy = True
@@ -354,7 +366,7 @@ class JobActions:
                     rows, revision, folder = result
                     self.replace_queue(rows)
                     if folder is not None:
-                        self.set_directory(Path(folder) if folder else None)
+                        self.set_directory(self.loaded_output(path, Path(folder) if folder else None))
                     self._set_job_revision(revision, _job_state(self.profiles.values(), self.directory))
                     if folder == "":
                         self._status(f"Loaded {path.name}. Choose an output folder before exporting.",
@@ -387,7 +399,7 @@ class JobActions:
         settings = AppSettings(
             **defaults(source), last_input_path=self.profile.file_path if self.profile else old.last_input_path,
             last_output_dir=folder, recent_files=files, recent_output_dirs=folders, theme=self.theme,
-            window_geometry=geometry, presets=dict(old.presets or {}) if presets is None else presets,
+            window_geometry=geometry, keep_shape=self.keep_shape, glow_effects=self.canvas.effects.on, presets=dict(old.presets or {}) if presets is None else presets,
         )
         try:
             save_settings(settings, previous_presets=old.presets or {})
@@ -432,7 +444,8 @@ class JobActions:
         if self.busy or not preset or not self.profile:
             return
         values = defaults(AppSettings(**preset))
-        values["overlap_marks"] = str(values["overlap_marks"]).casefold() == "true"
+        for key in SWITCHES:
+            values[key] = str(values[key]).casefold() == "true"
         for key, value in values.items():
             setattr(self.profile, key, value)
         self.profile.raster_export_format = values["export_format"]

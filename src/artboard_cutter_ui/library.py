@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -32,11 +32,27 @@ from .session import defaults
 EXTENSIONS = {".pdf", ".ai", ".tif", ".tiff", ".jpg", ".jpeg", ".png"}
 
 
+@dataclass
+class Removal:
+    """Removed artboards, and what undo needs to bring them back."""
+    rows: list
+    order: list
+    history: dict
+    totals: dict
+    job: tuple
+    places: dict  # where every artboard was on the canvas
+    marks: dict  # the layout every artboard had, to tell older changes from newer ones
+
+
 class ArtworkActions:
+    artwork_folder = None  # where the file dialog starts, when a booth is open in Boothworks
+
     def setup_library(self):
         self.profiles = self.tree.profiles
         self.active = self.profile = None
         self.history, self.invalid_totals, self.names_pending = {}, {}, {}
+        self.removed, self.restored = [], []  # removals to undo and to redo
+        self._staying = False  # a removal, or undoing it, leaves the view where it is
         self.list_mode = False
         self.import_epoch = 0
         self.imports, self.deferred_imports = deque(), []
@@ -54,6 +70,7 @@ class ArtworkActions:
 
     def pick_board(self, key):
         if key in self.profiles:
+            self.canvas.piece_picked = False
             self.pick_boards({key})
 
     def select_all_boards(self):
@@ -89,7 +106,7 @@ class ArtworkActions:
         if self.busy:
             return
         files, _ = QFileDialog.getOpenFileNames(
-            self, "Add artwork", self.session.settings.last_input_path,
+            self, "Add artwork", str(self.artwork_folder or self.session.settings.last_input_path),
             "Artwork (*.pdf *.ai *.tif *.tiff *.jpg *.jpeg *.png);;All files (*.*)",
         )
         if files:
@@ -221,10 +238,17 @@ class ArtworkActions:
     def queue_edited(self):
         rows_changed = self.canvas.scene.boards.keys() != self.profiles.keys()
         if rows_changed:
-            self.canvas._end_drag()
-            self.canvas.scene.sync(self.profiles)
-            self.canvas.cache.sync()
-            self.canvas.fit()
+            canvas, before = self.canvas, self.canvas.scene.boards
+            canvas._end_drag()
+            canvas._stop_motion()
+            with canvas.still():
+                canvas.scene.sync(self.profiles)
+                canvas.cache.sync()
+            if not self._staying and self.profiles:  # files were added
+                if before and canvas.isVisible():
+                    canvas.reveal([k for k in self.profiles if k not in before])
+                else:
+                    canvas.fit()
         # The saved export flags also drive the blue outlines. A queue row
         # can still receive keyboard focus without changing the print set.
         if self.canvas.selected_boards != self.tree.checked:
@@ -261,6 +285,9 @@ class ArtworkActions:
         self._set_job_revision(None)
         self._clear_active()
         self.history.clear()
+        self.removed.clear()
+        self.restored.clear()
+        self.batches.clear()
         self.invalid_totals.clear()
         self.tree.reset_queue()
         if profiles:
@@ -283,17 +310,109 @@ class ArtworkActions:
         self.navigation.hide()
         self._restore_status()
 
+    def delete_selected(self):
+        """The Delete key: a chosen piece of a Manual layout, highlighted rows of the file list, or the
+        artboards with a blue outline."""
+        canvas, pieces = self.canvas, self.piece_editor
+        if self.busy or canvas.editing_gesture:
+            return
+        cuts = self.profile.cuts if self.profile else None
+        if cuts and not cuts.screen and canvas.inspector_open and (canvas.piece_picked or pieces.tree.hasFocus()):
+            if pieces.remove.isEnabled():
+                pieces.remove.click()
+            else:
+                self._status("This is the only piece. Click the artboard's name to delete the artboard.", True, temporary=True)
+        elif self.tree.hasFocus():
+            self.remove_selected()
+        elif canvas.selected_boards:
+            self.remove_artboards(canvas.selected_boards)
+        elif self.profiles:
+            self._status("Select an artboard to delete.", True, temporary=True)
+
     def remove_selected(self):
-        if self.busy:
+        self.remove_artboards(self.tree.selected_keys())
+
+    def remove_artboards(self, keys):
+        keys = [k for k in self.profiles if k in keys]
+        if self.busy or not keys:
             return
-        keys = self.tree.selected_keys()
-        if not keys:
-            return
+        self.restored.clear()
+        self._staying = True
+        try:
+            self.removed.append(self._remove(keys))
+        finally:
+            self._staying = False
+        self.removed = self.removed[-60:]
+        self._enable()
+        rows = self.removed[-1].rows
+        name = rows[0][1].file_name if len(rows) == 1 else f"{len(rows)} artboards"
+        self._status(f"Removed {name}. Ctrl+Z brings {'it' if len(rows) == 1 else 'them'} back.", temporary=True)
+
+    def _marks(self):
+        return {key: state.committed for key, state in self.history.items()}
+
+    def _removal_next(self, direction):
+        """Whether undo (-1) or redo (1) is about a removal, not about the layout of the active artboard."""
+        steps = self.removed if direction < 0 else self.restored
+        state = self.history.get(self.active)
+        if not steps or state is None:
+            return bool(steps)
+        newer = state.undo if direction < 0 else state.redo
+        if self.active not in steps[-1].marks:
+            return not newer
+        return not any(layout is steps[-1].marks[self.active] for layout in newer)
+
+    def _step_removal(self, direction):
+        self._staying = True
+        try:
+            self._undo_removal(direction)
+        finally:
+            self._staying = False
+
+    def _undo_removal(self, direction):
+        if direction > 0:
+            keys = [k for k, *_ in self.restored.pop().rows if k in self.profiles]
+            if keys:
+                self.removed.append(self._remove(keys))
+        else:
+            step = self.removed.pop()
+            empty = not self.profiles
+            self.history.update(step.history)
+            self.invalid_totals.update(step.totals)
+            # The canvas centers what is left, so what comes back has to move along with it.
+            for key, place in step.places.items():
+                if key in self.profiles and place:
+                    now = self.profiles[key].canvas_position
+                    for _, p, _ in step.rows:
+                        if p.canvas_position:
+                            p.canvas_position = now and tuple(
+                                v + n - o for v, n, o in zip(p.canvas_position, now, place, strict=True))
+                    break
+            keys = self.tree.restore(step.rows, step.order)
+            for key in step.history.keys() - self.profiles.keys():
+                self.history.pop(key)
+                self.invalid_totals.pop(key, None)
+            if keys:
+                if empty:
+                    self._set_job_revision(*step.job)
+                self.tree.select_key(keys[0])
+                self.tree.highlight_keys(self.tree.checked | {keys[0]})
+                step.marks = self._marks()
+                self.restored.append(step)
+            else:
+                self._status("Those files were added again already.", temporary=True)
+        self._enable()
+
+    def _remove(self, keys):
         order = list(self.profiles)
+        step = Removal([], order, {k: self.history[k] for k in keys if k in self.history},
+                       {k: self.invalid_totals[k] for k in keys if k in self.invalid_totals},
+                       (self.job_revision, self._saved_state),
+                       {k: p.canvas_position for k, p in self.profiles.items()}, self._marks())
         next_index = order.index(keys[0])
         if self.active in keys:
             self._clear_active()
-        self.tree.remove(keys)
+        step.rows = self.tree.take(keys)
         for key in keys:
             self.history.pop(key, None)
             self.invalid_totals.pop(key, None)
@@ -306,7 +425,7 @@ class ArtworkActions:
             self._set_job_revision(None)
             if not self.pending:
                 self.workers.release_renderer()
-        self._enable()
+        return step
 
     def rename(self, key):
         if self.busy or key not in self.profiles:
@@ -331,7 +450,7 @@ class ArtworkActions:
             return
         path = Path(self.profiles[key].file_path)
         if path.suffix.lower() != ".ai":
-            self._status("Illustrator names are available for AI files.", temporary=True)
+            self._status("Illustrator names are available for AI files.", True, temporary=True)
             return
         requested = {k: self.profiles[k].file_name for k in self.tree.siblings(key)}
         self.names_pending[path] = requested
@@ -411,7 +530,7 @@ class ArtworkActions:
         self._title()
         self.preview(key)
         self._sync()
-        if self.canvas.scene.multi and key not in self.canvas.scene.visible(self.canvas):
+        if self.canvas.scene.multi and not self._staying and key not in self.canvas.scene.visible(self.canvas):
             self.canvas.focus_artboard()
 
     def _cancel_preview(self):
@@ -424,6 +543,8 @@ class ArtworkActions:
         self._cancel_preview()
         self.canvas.cache.cancel()
         self.canvas.clear_image("Rendering preview…")
+        self.artwork_color.setText("Reading…")
+        self.picture_row.hide()
         self.next_preview = key
         self._start_preview()
 
@@ -433,27 +554,31 @@ class ArtworkActions:
         key, self.next_preview = self.next_preview, None
         p = self.profiles[key]
         cancel = self.current_preview = Event()
-        path, index = Path(p.file_path), p.source_page_index
+        path, index, crop = Path(p.file_path), p.source_page_index, p.crop
         cached = self.canvas.cache.lookup(key)
 
         def read():
             if cached and source_stamp(path) == cached[1].revision:
                 return cached
             if large_source(path):
-                doc = self.workers.renderer.call("preview", path, index, cancelled=cancel.is_set)
+                doc = self.workers.renderer.call("preview", path, index, crop, cancelled=cancel.is_set)
             else:
-                doc = load_document(path, index, preview_only=True, cancelled=cancel.is_set)
+                doc = load_document(path, index, preview_only=True, cancelled=cancel.is_set, crop=crop,
+                                    with_colors=True)
             if cancel.is_set():
                 return None
             source = doc.profile
             return preview_image(doc.image), SourcePage(
-                source.source_revision, source.original_width_mm, source.original_height_mm, source.source_page_count)
+                source.source_revision, source.original_width_mm, source.original_height_mm, source.source_page_count,
+                doc.colors, doc.pictures)
 
         def finished(result, error):
             self.current_preview = None
             if not self._closing and not cancel.is_set() and key == self.active:
                 if error:
                     self.canvas.cache.fail(key)
+                    self.show_colors(None)
+                    self._refresh(keep_message=True)
                     self.canvas.message = "Preview unavailable · See Activity log"
                     self.canvas.update()
                     self.log(f"[WARN] Cannot render {p.file_path}: {error_message(error)}")
@@ -461,6 +586,7 @@ class ArtworkActions:
                     image, page = result
                     self.canvas.cache.remember(key, image, page)
                     self.canvas.set_image(image)
+                    self.show_colors(page.colors)
                     if self._exporting:
                         self.deferred_preview = key, page
                     else:
@@ -483,3 +609,5 @@ class ArtworkActions:
             self.tree.refresh(key)
             self.schedule_recovery()
             self._refresh()
+        else:
+            self._refresh(keep_message=True)

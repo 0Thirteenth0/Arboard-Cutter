@@ -55,6 +55,37 @@ class StudioInteractions(DesktopCase):
         w.redo.click()
         self.assertEqual(canvas.options.widths_mm, changed)
 
+    def test_undo_right_after_typing_takes_back_the_change_once(self):
+        """Ctrl+Z after Enter is the window's undo. The box's own undo would count as one more change."""
+        w = self.window
+        w.activateWindow()
+        for field in (w.total, w.widths.fields[0]):
+            before = validate(w.profile).widths_mm
+            field.setFocus()
+            field.selectAll()
+            QTest.keyClicks(field, "2400")
+            QTest.keyClick(field, Qt.Key.Key_Return)
+            self.app.processEvents()
+            self.assertNotEqual(validate(w.profile).widths_mm, before)
+            for _ in range(2):
+                QTest.keyClick(w.focusWidget(), Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+                self.app.processEvents()
+                self.assertEqual(validate(w.profile).widths_mm, before)
+
+    def test_a_refresh_while_typing_widths_leaves_the_cursor(self):
+        """Such as when a picture has loaded in the meantime."""
+        w = self.window
+        w.activateWindow()
+        w._toggle_list()
+        field, = w.widths.fields
+        field.setFocus()
+        field.selectAll()
+        with patch.object(field, "hasFocus", return_value=True):
+            for part in ("300 ", "+", " 300"):
+                QTest.keyClicks(field, part)
+                w._sync()
+        self.assertEqual(field.text(), "300 + 300")
+
     def test_wheel_keeps_the_same_artwork_point_under_the_pointer(self):
         canvas = self.canvas
         page = canvas.page_rect()
@@ -241,15 +272,16 @@ class StudioInteractions(DesktopCase):
             self.assertFalse(w.run.isEnabled())
             wait_for_result()
             w.set_directory(Path(out))
-            w.confirm = lambda title, text: self.messages.append((title, text)) or title == "Export preflight"
+            w.confirm = lambda title, text: self.messages.append((title, text))
             w.run.click()
             self.assertFalse(w.inspector.isEnabled())
             wait_for_result()
             self.assertEqual(sorted(p.name for p in Path(out).iterdir()),
                              [f"Harbor_{i}.pdf" for i in range(1, 4)])
             self.assertIn("Verified", w.status.toolTip())
+            self.assertFalse(self.messages)
             files = {p: p.read_bytes() for p in Path(out).iterdir()}
             w.run.click()
             wait_for_result()
-            self.assertEqual(self.messages[-1][0], "Approve file changes?")
+            self.assertEqual(self.messages[-1][0], "Replace existing files?")
             self.assertEqual(files, {p: p.read_bytes() for p in Path(out).iterdir()})

@@ -80,6 +80,7 @@ class ProofStrip(QAbstractScrollArea):
         self.studio.show_inspector(True)
         if c.options.cuts and not c.options.cuts.screen:
             self.studio.piece_editor.select(i)
+            c.piece_picked = True
         else:
             c.select_proof(i)
 
@@ -130,7 +131,7 @@ class ProofStrip(QAbstractScrollArea):
         c = self.canvas
         sheet = c.panels[i]
         w, h = sheet.outer_width, getattr(sheet, "outer_height", c.page_h)
-        font = QFont("Segoe UI")
+        font = QFont(self.font())
         font.setPixelSize(12)
         painter.setFont(font)
         size = self.dimensions(i)

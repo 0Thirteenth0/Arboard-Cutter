@@ -36,6 +36,8 @@ for name, theme in THEMES.items():
     palette["over"] = "#abdaff" if theme.is_dark else colors["accent_hover"]
 
 PATHS = {
+    "link": "M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1",
+    "unlink": "M15 15l4-4a4 4 0 0 0-6-6l-1 1M9 9l-4 4a4 4 0 0 0 6 6l1-1M3 3l18 18",
     "grid": "M5 5h.1M12 5h.1M19 5h.1M5 12h.1M12 12h.1M19 12h.1M5 19h.1M12 19h.1M19 19h.1",
     "snap": "M4 4h5v10a3 3 0 0 0 6 0V4h5v10a8 8 0 0 1-16 0ZM4 9h5M15 9h5",
     "map": "M3 5h18v14H3ZM7 8h7v6H7ZM16 15h2",
@@ -64,6 +66,8 @@ PATHS = {
     "panel": "M3 4h18v16H3ZM9 4v16m6-16v16",
     "inspector": "M3 4h18v16H3ZM15 4v16",
     "check": "M4 12l5 5L20 6",
+    "crop": "M6 2v16h16M2 6h16v16",
+    "resize": "M3 3h18v18H3ZM8 16l8-8m-5 0h5v5M8 11v5h5",
     "close": "M6 6l12 12M18 6 6 18",
 }
 
@@ -119,6 +123,7 @@ def stylesheet(c):
     QFrame#canvasBar {{ background: {desk}; }}
     QFrame#canvasBar QLabel, QFrame#canvasBar QPushButton {{ color: #f6f8fd; }}
     QFrame#canvasBar QLabel#sub {{ color: #ced7e3; }}
+    QFrame#canvasBar QLabel#warning {{ color: #ffc07f; }}
     QFrame#canvasBar QLabel#name {{ font-size: 15px; }}
     QFrame#canvasBar QFrame#zoom QLabel#name {{ font-size: 14px; }}
     QFrame#canvasBar QPushButton#icon {{ padding: 0; }}
@@ -138,6 +143,7 @@ def stylesheet(c):
         background: {field}; border: 1px solid {border}; border-radius: 6px;
         padding: 0px 9px; selection-background-color: {selected}; selection-color: {text};
     }}
+    QLineEdit:disabled {{ color: {sub}; }}
     QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {accent}; }}
     QLineEdit#destination {{ border: none; padding: 0; font-weight: 600; background: transparent; }}
     QLineEdit#destination:focus {{ background: {field}; border-bottom: 1px solid {accent}; border-radius: 0; }}

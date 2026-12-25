@@ -6,6 +6,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Ready from the start
+
+- New users start with **Lossless PDF**, which keeps vectors, fonts and CMYK. Before, it was a 150 dpi RGB picture. Saved settings stay as they are.
+- The settings window for several artboards shows all of its content while bleed and overlap are on.
+
+### Fewer questions
+
+- Exporting asks at most one question: whether to replace or delete files in the output folder. It covers the whole batch. Everything else goes to the canvas, the final message and the Activity log.
+- An artboard with a warning glows yellow, and red when it is serious. The **Warnings** tab of its settings says what is wrong, and each warning has a **Dismiss** button that removes it. With several artboards selected, one click dismisses it for all of them. **Bring back** shows dismissed warnings again. Dismissed warnings are saved with the job, and come back if the problem gets worse.
+- Artwork that is scaled more in one direction isn't pointed out any more. The scale is still in the tooltip of the size below the canvas.
+- Overlap marks can stay on for artboards with a single panel or without overlap. They get no marks, and no warning.
+- Missing files are skipped, and changed files print as they are now. The final message says how many.
+
+### Keep proportions
+
+- The chain between **Total width** and **Height** works as in Illustrator. While it is on, typing one side changes the other. It covers one artboard and several selected ones, and is remembered.
+
+### Settings for all selected artboards
+
+- While several artboards are selected, the floating settings change the width, height, bleed and overlap of all of them. **Varies** in a box means that they differ. One **Ctrl+Z** takes a change back everywhere.
+
+### Blurry pictures
+
+- The inspector shows the **Picture quality** of the open artboard: the lowest dpi of its pictures at the size they are printed. Below 72 dpi it is marked as blurry.
+- Text, shapes, gradients and soft shadows never count, and neither does what a crop leaves out.
+
+### Crop
+
+- **Crop** prints only a part of the artwork, like a clipping mask in Illustrator. Right-click an artboard or a row of the file list, press **Shift+C**, or use the button above the canvas. The original file stays whole, and the crop can be changed or removed later.
+- Lossless PDF exports keep vectors as vectors, and pictures keep their own pixels.
+- **Cut white edges** sets the frame to where the artwork starts. The print scale stays the same, so the finished size gets smaller.
+- Jobs with a crop need this version or a later one to open.
+
+### Dragging on the canvas
+
+- A drag from empty canvas selects every artboard the box touches. **Shift** adds them to the selection. Hold **Space** or press the wheel to move the view.
+- Dragging the artwork of the open artboard moves it, as its name and the other artboards already did. Seams, LED openings and Manual pieces are edited as before. Print dimensions do not change.
+
+### Batch size
+
+- **Batch size** sets one finished size for the selected artboards, or for all of them when fewer than two are selected. Leave the width or the height empty to keep the shape of each artwork.
+- It names the artboards whose size differs from most others, and shows how much each one would stretch before anything changes.
+- The same window switches bleed and overlap on or off and sets their values. Off keeps the values of each artboard. Where artboards differ, each keeps its own until you choose.
+- One **Ctrl+Z** takes back the whole batch. Artboards edited since then keep those edits.
+
+### Delete key
+
+- **Del** removes the selected artboards, the highlighted rows of the file list, or the chosen piece of a Manual layout. Source files stay on disk.
+- **Ctrl+Z** brings removed artboards back with their settings and place. **Ctrl+Y** removes them again.
+
+### Bleed and overlap switch
+
+- A switch beside **Bleed & overlap** turns both off for the artwork, along with the overlap marks. Panels then print at their finished size. Turning it on brings back the same values, also after saving, closing and undo.
+- The canvas, the status line and the check before exporting say when it is off. Existing jobs and presets open with it on.
+- A job with it off is saved as version 4. Earlier versions refuse to open it, because they would print the bleed.
+
+### Artwork color
+
+- The settings panel shows the color mode the artwork uses: CMYK, RGB, Gray or a mix, with spot colors such as cut lines named in the tooltip.
+
 ## [1.7.2]
 
 ### Save before closing

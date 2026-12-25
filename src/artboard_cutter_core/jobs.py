@@ -9,14 +9,17 @@ from dataclasses import asdict, fields
 from pathlib import Path
 
 from .color_management import ICC_MODES, RENDERING_INTENTS, normalize_icc_mode
+from .concurrency import replace_file
+from .crop import check_crop
 from .cuts import Cuts
 from .layout import panel_width_tokens
 from .modes import is_pdf_preserve_mode
 from .output_io import FileRevision, OutputPlan, protect_sources
-from .profiles import ArtworkProfile
+from .profiles import ArtworkProfile, validate_output_name
 from .settings import default_app_data_dir
 
-JOB_FILE_VERSION = 3
+JOB_FILE_VERSION = 4
+CUTS_JOB_VERSION = 3
 MARKS_JOB_VERSION = 2
 LEGACY_JOB_FILE_VERSION = 1
 JOB_FILE_EXTENSION = ".artboard-job"
@@ -86,12 +89,17 @@ def save_job(
     sources.update(map(Path, pending_sources))
     protect_sources([plan], sources)
     # A v1 reader would discard the marks or silently print the previous
-    # widths while a panel count is still awaiting Set.
-    needs_v2 = any(p.overlap_marks or p.pending_panel_count is not None for p in profiles)
+    # widths while a panel count is still awaiting Set. Older programs would
+    # also print artwork that was cropped away, or a bleed that is switched off.
+    version = LEGACY_JOB_FILE_VERSION
+    if any(p.crop or not p.bleed_on for p in profiles):
+        version = JOB_FILE_VERSION
+    elif any(p.cuts for p in profiles):
+        version = CUTS_JOB_VERSION
+    elif any(p.overlap_marks or p.pending_panel_count is not None for p in profiles):
+        version = MARKS_JOB_VERSION
     payload = {
-        "version": JOB_FILE_VERSION if any(p.cuts for p in profiles) else (
-            MARKS_JOB_VERSION if needs_v2 else LEGACY_JOB_FILE_VERSION
-        ),
+        "version": version,
         "profiles": [asdict(profile) for profile in profiles],
     }
     if output_dir is not None:
@@ -115,8 +123,9 @@ def save_job(
             json.dump(payload, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
-        plan.check_unchanged()
-        os.replace(temp_path, job_path)
+        # The window waits for a recovery copy when it closes, and the next edit makes another.
+        patience = 1 if output_dir is None else 6
+        replace_file(temp_path, job_path, patience=patience, check=plan.check_unchanged)
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
@@ -161,7 +170,7 @@ def _read_payload(path: Path) -> dict:
     if (
         not isinstance(payload, dict)
         or type(payload.get("version")) is not int
-        or payload["version"] not in (LEGACY_JOB_FILE_VERSION, MARKS_JOB_VERSION, JOB_FILE_VERSION)
+        or payload["version"] not in (LEGACY_JOB_FILE_VERSION, MARKS_JOB_VERSION, CUTS_JOB_VERSION, JOB_FILE_VERSION)
         or not isinstance(payload.get("profiles"), list)
     ):
         raise ValueError("Unsupported or invalid Artboard Cutter job file.")
@@ -207,9 +216,18 @@ def _load_profiles(payload: dict) -> list[ArtworkProfile]:
                     raise ValueError("Invalid canvas position.")
                 values["canvas_position"] = tuple(position)
             if values.get("cuts") is not None:
-                if payload["version"] < JOB_FILE_VERSION:
+                if payload["version"] < CUTS_JOB_VERSION:
                     raise ValueError("Two-dimensional cuts require a version 3 job.")
                 values["cuts"] = Cuts.from_job(values["cuts"])
+            values["crop"] = check_crop(values.get("crop"))
+            names = values.get("panel_names") or ()
+            if not isinstance(names, (list, tuple)) or not all(isinstance(name, str) for name in names):
+                raise TypeError("panel_names must be a list of text")
+            values["panel_names"] = tuple(validate_output_name(name) for name in names)
+            dismissed = values.get("dismissed") or ()
+            if not isinstance(dismissed, (list, tuple)) or not all(isinstance(code, str) for code in dismissed):
+                raise TypeError("dismissed must be a list of text")
+            values["dismissed"] = tuple(dismissed)
             profile = ArtworkProfile(**values)
             for field_name in _PROFILE_STRING_FIELDS:
                 if not isinstance(getattr(profile, field_name), str):
@@ -241,7 +259,7 @@ def _load_profiles(payload: dict) -> list[ArtworkProfile]:
                 or profile.source_page_index >= profile.source_page_count
             ):
                 raise ValueError("source page values are invalid")
-            for field_name in ("selected", "preserve_vectors", "source_changed", "overlap_marks"):
+            for field_name in ("selected", "preserve_vectors", "source_changed", "overlap_marks", "bleed_on"):
                 if not isinstance(getattr(profile, field_name), bool):
                     raise TypeError(f"{field_name} must be true or false")
             for field_name in ("original_width_mm", "original_height_mm"):
