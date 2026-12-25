@@ -48,7 +48,7 @@ def source_inputs(root: Path) -> list[str]:
         "docs/screenshots/studio-1.4.png", "docs/screenshots/overlap-1.4.png",
         "docs/screenshots/harbor-1.png", "docs/screenshots/harbor-2.png", "docs/screenshots/harbor-3.png",
     }
-    for pattern in ("src/**/*.py", "tests/test_*.py", "assets/icons/icon_*.png",
+    for pattern in ("src/**/*.py", "src/**/*.svg", "src/**/*.ttf", "src/**/OFL.txt", "src/**/LICENSE", "tests/test_*.py", "assets/icons/icon_*.png",
                     "docs/releases/v*.md"):
         names.update(p.relative_to(root).as_posix() for p in root.glob(pattern))
     for name in names:

@@ -310,9 +310,10 @@ def check_desktop(app):
     from time import monotonic, sleep
 
     from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
-    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtGui import QFontDatabase, QMouseEvent, QPixmap
     from PySide6.QtWidgets import QMessageBox
 
+    from src.artboard_cutter_desk import look
     from src.artboard_cutter_desk.window import Desk
 
     from .backend import SAMPLE_PATH
@@ -320,6 +321,12 @@ def check_desktop(app):
     with tempfile.TemporaryDirectory(prefix="artboard-qt-check-") as directory:
         root = Path(directory)
         window = Desk()
+        look.font()
+        if "Barlow" not in QFontDatabase.families() or look.icon("crop").isNull():
+            raise RuntimeError("The fonts or icons are missing from this build.")
+        for name in ("tick", "down", "down-off"):
+            if QPixmap(str(look.FOLDER.parent / f"{name}.svg")).isNull():
+                raise RuntimeError(f"The {name} mark is missing from this build, or can't be drawn.")
         warnings = []
         window.message = lambda title, text, **kwargs: warnings.append(f"{title}: {text}")
         window.confirm = lambda title, text: warnings.append(f"Asked: {title}")

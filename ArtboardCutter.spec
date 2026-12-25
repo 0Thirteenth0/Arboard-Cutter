@@ -13,6 +13,9 @@ hiddenimports = [
 ]
 datas += [('assets/artboard_cutter.ico', 'assets')]
 datas += [('docs/examples/Harbor.pdf', 'docs/examples')]
+desk = 'src/artboard_cutter_desk'
+datas += [(f'{desk}/*.svg', desk)]
+datas += [(f'{desk}/look/{name}', f'{desk}/look/{name}') for name in ('icons', 'fonts')]
 datas += [('LICENSE', '.'), ('NOTICE', '.'), ('THIRD_PARTY_NOTICES.md', '.')]
 datas += [('build/qt/licenses', 'licenses')]
 tmp_ret = collect_all('pymupdf')

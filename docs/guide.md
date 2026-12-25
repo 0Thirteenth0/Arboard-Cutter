@@ -1,8 +1,8 @@
 # Artboard Cutter user guide
 
-[Downloads and sample mural](../README.md) · [Release notes](releases/v1.7.2.md) · [Troubleshooting](#troubleshooting-and-limitations)
+[Downloads and sample mural](../README.md) · [Release notes](releases/v1.8.0.md) · [Troubleshooting](#troubleshooting-and-limitations)
 
-Artboard Cutter 1.7.2 runs on Windows x64. See the [workspace guide](qt-migration.md) for illustrated instructions for Vertical, LED screen and Manual layouts. All layout measurements are in millimetres.
+Artboard Cutter 1.8.0 runs on Windows x64. See the [workspace guide](qt-migration.md) for illustrated instructions for Vertical, LED screen and Manual layouts. All layout measurements are in millimetres.
 
 | Task | Reference |
 | --- | --- |
@@ -18,24 +18,24 @@ Choose the [installer or portable download](../README.md#download-for-windows) f
 
 ### Windows installer
 
-Save any open job and close Artboard Cutter. Run `ArtboardCutter-1.7.2-Setup.exe` to install the app or upgrade an existing copy. Windows asks for administrator permission. Setup installs the program, license notices, a Start menu shortcut, an optional desktop shortcut and the `.artboard-job` file association.
+Save any open job and close Artboard Cutter. Run `ArtboardCutter-1.8.0-Setup.exe` to install the app or upgrade an existing copy. Windows asks for administrator permission. Setup installs the program, license notices, a Start menu shortcut, an optional desktop shortcut and the `.artboard-job` file association.
 
 Setup remembers the installation folder and desktop shortcut preference. Before sharing a new layout with someone using an earlier release, check [job compatibility](#save-job--load-job).
 
 ### Standalone executable
 
-Extract `ArtboardCutter-1.7.2-Licenses.zip` beside `ArtboardCutter.exe` and run the executable directly. The package includes Python, Qt and the runtime dependencies. The portable app uses the same per-user settings folder as the installed app. It leaves Windows file associations unchanged. Use **Load job** to open a job with a specific portable version.
+Extract `ArtboardCutter-1.8.0-Licenses.zip` beside `ArtboardCutter.exe` and run the executable directly. The package includes Python, Qt and the runtime dependencies. The portable app uses the same per-user settings folder as the installed app. It leaves Windows file associations unchanged. Use **Load job** to open a job with a specific portable version.
 
 ### Verify your download
 
-Both executables are **unsigned**. Windows may display an unknown-publisher or SmartScreen warning. Follow your organization's security policy. To check that your download matches the [published release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/tag/v1.7.2), open PowerShell in the download folder and run the command for the file you chose.
+Both executables are **unsigned**. Windows may display an unknown-publisher or SmartScreen warning. Follow your organization's security policy. To check that your download matches the [published release](https://github.com/0Thirteenth0/Artboard-Cutter/releases/tag/v1.8.0), open PowerShell in the download folder and run the command for the file you chose.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\ArtboardCutter-1.7.2-Setup.exe
+Get-FileHash -Algorithm SHA256 .\ArtboardCutter-1.8.0-Setup.exe
 Get-FileHash -Algorithm SHA256 .\ArtboardCutter.exe
 ```
 
-Compare the result with the matching filename in [SHA256SUMS.txt](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.7.2/SHA256SUMS.txt). If the values differ, discard that download and get a fresh copy from the same release.
+Compare the result with the matching filename in [SHA256SUMS.txt](https://github.com/0Thirteenth0/Artboard-Cutter/releases/download/v1.8.0/SHA256SUMS.txt). If the values differ, discard that download and get a fresh copy from the same release.
 
 ## Quick start
 
@@ -54,27 +54,39 @@ A queue item named `Lobby_Wall` produces files such as `Lobby_Wall_1.tif`, `Lobb
 
 ![Three Harbor artboards with the navigator visible and 11 panels ready to export](screenshots/shared-canvas.png)
 
-The shared canvas displays your files together at a common physical scale. **Export selected** prints all pieces of each blue-outlined artboard. Clicking one artboard replaces the selection and opens its floating inspector with **Layout**, **Output** and **Pieces**. An LED opening or a gap between Manual pieces still belongs to the artwork. Drag the inspector header to move it. Double-click its header to restore automatic placement. Closing the inspector keeps the export selection.
+The shared canvas displays your files together at a common physical scale. **Export selected** prints all pieces of each blue-outlined artboard. Clicking one artboard replaces the selection and opens its floating settings, the inspector, with **Layout**, **Output** and **Pieces**. An LED opening or a gap between Manual pieces still belongs to the artwork. Drag the inspector header to move it. Double-click its header to restore automatic placement. Closing the inspector keeps the export selection.
 
 - Drag from empty canvas to select every artboard the blue box touches. **Shift-click** adds one artboard. Hold **Shift** while dragging a box to add to the selection. With **Shift** you can also start over artwork, including a seam or an LED opening. Release the mouse to confirm or press **Esc** to cancel the drag.
 - **Ctrl+A** selects all artboards, including those outside the visible area. During an import it waits for the remaining files before enabling export. Press **Esc** to cancel. In a text field, **Ctrl+A** selects the text. **Ctrl-click** toggles one artboard without changing the rest.
-- With multiple artboards selected, the inspector hides. Drag a selected artboard to move the group. Click empty canvas or press **Esc** to clear the selection and disable export.
+- With several artboards selected, the settings change all of them, see [below](#settings-for-several-artboards). Drag a selected artboard to move the group. Click empty canvas or press **Esc** to clear the selection and disable export.
 - Drag an artboard’s name or its artwork to move it, also while editing its layout. Seams, LED openings and Manual pieces keep their own drags, so take the name when they are in the way. With a single artboard there is nothing to arrange, and dragging the artwork moves the view. **Esc** cancels a move in progress. Moving artboards changes only their position in the workspace. Save the job to keep the arrangement.
 - Double-click an artboard to bring it into view. **Ctrl+1** focuses the current one. **Ctrl+0** or a double-click on blank canvas fits all artboards. **Ctrl+Shift+A** resets manual positions and arranges the queue automatically.
-- With the canvas active, press **F** to fit the selected group, or fit all if the selection is empty. **Tab** hides the tools, inspector and file strip for a larger preview. **Tab** or **Esc** returns to the workspace. The export bar stays available.
+- With the canvas active, press **F** to fit the selected group, or fit all if the selection is empty. **Tab** hides the tools, inspector and file strip for a larger preview. **Tab** or **Esc** returns to the workspace. **Ctrl+Enter** still exports.
 - In a multi-artboard job, use the **arrow keys** on the canvas to move the selection by 1 mm, or hold **Shift** for 10 mm. A magnet button toggles edge and center snapping. Hold **Ctrl** (or **Alt**) while dragging to bypass snapping. Pink guides and the gap readout help arrange the workspace. They have no effect on print dimensions, overlap or bleed.
 - The dot grid and navigator are optional. Click or drag inside the navigator to pan across a large job. Blue rectangles show the export selection. The white outline tracks your view.
 - The **File list** count shows selected artboards out of the total. Press **Ctrl+J** to see the matching checkboxes. Changing a checkbox updates the canvas. Highlighting a row to preview it keeps the selection.
 
-Below the preview, switch between **Print pieces**, **File list** and **Activity log**. Click the active tab again to collapse the strip. The output folder, format and export button stay at the bottom while you scroll the settings.
+### The floating windows
 
-**Crop** prints only a part of the artwork. Right-click an artboard or its row in the file list, press **Shift+C**, or use the button above the canvas. Drag the sides and corners of the frame, drag inside it to move it, or drag outside it to draw a new one. You can also type what to keep or cut off, in finished millimetres. **Cut white edges** sets the frame to where the artwork starts, and leaves artwork that fades to white alone. The wheel zooms, **Space** with a drag moves the view, and the arrow keys move the frame by 1 mm, or 10 mm with **Shift**. The print scale stays the same, so the finished size becomes smaller and panels keep their share of the width. The source file is never changed, vectors stay vectors in Lossless PDF, and **Change crop** and **Remove crop** in the right-click menu work on the whole artwork again. LED screen and Manual layouts have fixed pieces, so crop before switching to them.
+The menu, the format, the output folder and **Export selected** are at the top. The files and the print pieces open as windows over the canvas, with the buttons at the bottom left. **Ctrl+J** also opens the files, and the **Activity log** is under **View** in the menu. Drag a window by its title to move it. **View → Put the windows back** restores their places. Press **?** for a list of all keys.
+
+### Rulers and guides
+
+Drag from a ruler to make a guide, and drag it back onto the ruler to remove it. Artboards snap to guides while snapping is on. **Ctrl+R** hides the rulers and **Ctrl+;** the guides. Each saved job keeps its guides on this computer. They never print.
+
+### Sums
+
+Boxes for sizes take sums, such as `1200*3+40`.
+
+**Crop** prints only a part of the artwork. Right-click an artboard or its row in the file list, press **Shift+C**, or use the button at the bottom of the canvas. Drag the sides and corners of the frame, drag inside it to move it, or drag outside it to draw a new one. You can also type what to keep or cut off, in finished millimetres. **Cut white edges** sets the frame to where the artwork starts, and leaves artwork that fades to white alone. The wheel zooms, **Space** with a drag moves the view, and the arrow keys move the frame by 1 mm, or 10 mm with **Shift**. The print scale stays the same, so the finished size becomes smaller and panels keep their share of the width. The source file is never changed, vectors stay vectors in Lossless PDF, and **Change crop** and **Remove crop** in the right-click menu work on the whole artwork again. LED screen and Manual layouts have fixed pieces, so crop before switching to them.
+
+### Settings for several artboards
 
 While several artboards are selected, a floating settings window changes all of them at once: total width, height, bleed, overlap and where the overlap goes. A box says **Varies** when the artboards differ, and they stay so until you type a value and press **Enter** or leave the box. Changing only the width leaves the height as it is, and the other way around, unless the chain between them is on, see [Keep proportions](#keep-proportions). Warnings of the selected artboards are listed at the bottom, and a switch there works for all of them. The **Bleed & overlap** switch works on all of them, and in the middle it means that some are on and some are off. One **Ctrl+Z** takes a change back on every artboard. Click a single artboard for its own settings.
 
-**Batch size**, above the canvas, sets one finished size, bleed and overlap for the selected artboards, or for all of them when fewer than two are selected. The width and height exclude bleed. Empty one of them to keep the shape of each artwork, or both to keep every size. The **Bleed & overlap** switch turns both on or off for every ticked artboard. Their boxes show while it is on, and each artboard remembers its values while it is off. An empty overlap is twice the bleed. **Varies** means that the artboards differ, and each keeps its own value until you type one. If most artboards share a size, the boxes start with it and the window names the ones that differ. The list shows the new size, bleed and overlap, and how much each artwork would stretch. Untick what should stay as it is. Panels keep their share of the width. LED screen and Manual layouts keep their size but take the bleed and overlap. One **Ctrl+Z** takes back the batch, except on artboards you edited since.
+**Batch size**, at the bottom of the canvas, sets one finished size, bleed and overlap for the selected artboards, or for all of them when fewer than two are selected. The width and height exclude bleed. Empty one of them to keep the shape of each artwork, or both to keep every size. The **Bleed & overlap** switch turns both on or off for every ticked artboard. Their boxes show while it is on, and each artboard remembers its values while it is off. An empty overlap is twice the bleed. **Varies** means that the artboards differ, and each keeps its own value until you type one. If most artboards share a size, the boxes start with it and the window names the ones that differ. The list shows the new size, bleed and overlap, and how much each artwork would stretch. Untick what should stay as it is. Panels keep their share of the width. LED screen and Manual layouts keep their size but take the bleed and overlap. One **Ctrl+Z** takes back the batch, except on artboards you edited since.
 
-The bottom format picker applies your choice to every selected artboard. **Mixed formats** preserves the existing settings until you choose a format. For example, you can export a PDF and a TIFF together. Use the inspector’s **Output** tab to edit just the named artwork.
+The format picker at the top applies your choice to every selected artboard. **Mixed formats** preserves the existing settings until you choose a format. For example, you can export a PDF and a TIFF together. Use the inspector’s **Output** tab to edit just the named artwork.
 
 Use **Ctrl+O** to add files, **Ctrl+S** to save a job, **Ctrl+0** to fit the preview and **Ctrl+Enter** to export. **Ctrl+I** hides or shows the inspector. In the queue, **Space** toggles the focused row or group. The **More** menu contains batch actions.
 
@@ -98,13 +110,13 @@ Import, preview rendering, and export use background workers. Preview images are
 ![Full layout with three panels, the print queue and overlap mark controls](screenshots/studio-qt.png)
 
 - **Fit** shows a single artwork. **Fit all** shows the full queue.
-- **+ / -** changes zoom around the center. The mouse wheel zooms around the pointer. Middle-drag or hold **Space** on the canvas and drag to pan, even over a seam. On touchpads that send pixel scrolling, two fingers pan and **Ctrl** with scrolling zooms. **Trackpad momentum** in Settings adds a short glide on devices that report the end of a scroll.
+- **+ / -** changes zoom around the center. The mouse wheel zooms around the pointer. Middle-drag or hold **Space** on the canvas and drag to pan, even over a seam. On touchpads that send pixel scrolling, two fingers pan and **Ctrl** with scrolling zooms. **Trackpad momentum** under **View** in the menu adds a short glide on devices that report the end of a scroll.
 - Previews sharpen when movement stops. Collapse **Bleed & overlap** or **Export format** to shorten the inspector without changing the settings.
 - Drag an internal seam to adjust the two neighboring widths while keeping their total unchanged.
 - In Vertical, use **+** and **−** beside the count to change the number of equal panels.
 - **Panels / Set** evenly divides the full current content width into the requested count. In the count field, Enter applies Set. Each row remembers an unapplied count when you switch rows, import another file or reopen a saved job. Export, Ctrl+Enter and Retry / Resume check all affected rows and return you to any count that still needs attention. To keep unequal widths, restore the count to match them.
 
-Changing the panel count replaces any unequal widths. The tooltip of the size below the canvas shows both scale percentages when they differ. A typed size is meant, so nothing warns about it.
+Changing the panel count replaces any unequal widths. The tooltip of the artwork name at the bottom left shows both scale percentages when they differ. A typed size is meant, so nothing warns about it.
 
 ### Keep proportions
 
@@ -139,7 +151,7 @@ TIFF and JPG round the positions of panel edges on one pixel grid across the art
 
 The switch beside **Bleed & overlap** turns bleed, overlap and overlap marks off together for the current artwork. Its panels print at their finished size, and the full source artwork is scaled to that size. The values you typed stay with the artwork, so switching it on again brings them back, also in a saved job, a preset or after a restart. New artwork starts with the switch as it is on the current artwork, like the other settings.
 
-While it is off, **Bleed and overlap off** shows below the canvas, and the check before exporting lists the artboards it applies to. A job that contains one is saved in version 4, which earlier versions of Artboard Cutter cannot open.
+While it is off, **Bleed and overlap off** shows on the canvas, and the check before exporting lists the artboards it applies to. A job that contains one is saved in version 4, which needs Artboard Cutter 1.8.0 or later.
 
 ### Outside bleed
 
@@ -255,20 +267,20 @@ Presets do **not** change panel widths, height, output name, or output folder. U
 **Save job** waits for pending imports, then writes the queue and each artwork's settings to a versioned `.artboard-job` file. **Load job** validates source paths and the 999-panel limit per artwork before replacing an existing queue.
 
 - In the shared-canvas build, **Shift+S**, **Ctrl+S** and **Save job** update the file named in the title bar. A new or recovered job prompts for a filename in the output folder. While editing text, **Shift+S** types a capital S.
-- **Ctrl+Shift+S** or **Save As** in Settings opens the output folder and lets you choose another name or location. The new file becomes the active job only after the save succeeds.
+- **Ctrl+Shift+S** or **Save As** in the menu opens the output folder and lets you choose another name or location. The new file becomes the active job only after the save succeeds.
 - Closing a new, recovered or edited job prompts you to save. **Save** updates the open job or asks for a filename for a new or recovered job. **Don't Save** closes without writing to the job file. **Cancel** or **Esc** keeps the window open. If a save fails or you cancel the filename dialog, you can keep working.
 - Artboard selection, position, layout, output settings and the output folder count as job changes. Zooming, panning and viewing guides do not. If you stop an export to close the app, the separate recovery copy remains available on the next launch.
 - If another window changes the job file, use **Save As** to keep your edits separately. Cancelling leaves the original save destination in place.
 
 Saving accepts only `.artboard-job` and legacy `.artboard-job.json` filenames. The app protects queued sources, imports in progress, links to those files and internal recovery snapshots.
 
-**Save job** and **Save As** remember the output folder shown in the bottom bar. You can keep the job file in one folder and print to another. To change a job’s destination, choose the folder and save the job again. If you clear the folder before saving, the app asks you to choose one before exporting.
+**Save job** and **Save As** remember the output folder shown at the top. You can keep the job file in one folder and print to another. To change a job’s destination, choose the folder and save the job again. If you clear the folder before saving, the app asks you to choose one before exporting.
 
-Older jobs without a saved destination open with the folder containing the job file. For example, opening `Print/Artwork.artboard-job` selects `Print`. Opening a job creates no output files or folders. Check the output folder at the bottom before exporting, especially after copying a job to another computer. Older app versions ignore the new folder setting.
+Older jobs without a saved destination open with the folder containing the job file. For example, opening `Print/Artwork.artboard-job` selects `Print`. Opening a job creates no output files or folders. Check the output folder at the top before exporting, especially after copying a job to another computer. Older app versions ignore the new folder setting.
 
 Job files preserve source paths, page selection, output names, dimensions, panel widths, selection state and export settings. Keep the original artwork available because the job only links to it.
 
-Artboard Cutter 1.7.2 opens older jobs. LED screen and Manual layouts use format 3 and require 1.5.0. Keep an older copy before saving these layouts. Vertical jobs with overlap marks or an unapplied panel count use format 2 and open in 1.4.0. For a 1.3.0-compatible format 1 copy, use Vertical on every row, disable marks and clear pending counts. Save under another name.
+Artboard Cutter 1.8.0 opens older jobs. LED screen and Manual layouts use format 3 and require 1.5.0. Keep an older copy before saving these layouts. Jobs with a crop, or with bleed and overlap switched off, use format 4 and require 1.8.0. Vertical jobs with overlap marks or an unapplied panel count use format 2 and open in 1.4.0. For a 1.3.0-compatible format 1 copy, use Vertical on every row, disable marks and clear pending counts. Save under another name.
 
 - After installer registration, double-click an `.artboard-job` file to launch the app and load it.
 - With the standalone executable, use **Open with** or pass a job path on the command line.
@@ -296,7 +308,7 @@ During export you can inspect rows. Queue edits and export settings stay locked.
 
 **Cancel export** stops at a safe processing boundary, including while checking staged files. Once the app starts replacing files, it finishes publishing or rolling back that panel set. Previously completed jobs remain available. Incomplete sets are discarded and unstarted jobs become **Interrupted**. **Retry / Resume** regenerates failed and interrupted jobs from the start of each file. Export stops before the worker starts if the initial recovery snapshot cannot be saved. Check unchecked rows for invalid panel counts as well as the recovery folder's write permissions.
 
-Each window's recovery file includes its own output folder. Recovery shows the destination, and it is in the bar at the bottom. For older snapshots without a destination, choose the folder before resuming. Selected jobs are saved as **Pending** before the worker starts. Later updates run in the background. Closing an idle window clears its own snapshot. If you cancel and close during export, the app keeps the interrupted queue for the next launch. If the recovery save fails, the window stays open. If you launch a saved job with an interrupted queue available, choose **Yes** to restore the interrupted queue or **No** to open the requested job and keep recovery available for later.
+Each window's recovery file includes its own output folder. Recovery shows the destination, and it is shown at the top of the window. For older snapshots without a destination, choose the folder before resuming. Selected jobs are saved as **Pending** before the worker starts. Later updates run in the background. Closing an idle window clears its own snapshot. If you cancel and close during export, the app keeps the interrupted queue for the next launch. If the recovery save fails, the window stays open. If you launch a saved job with an interrupted queue available, choose **Yes** to restore the interrupted queue or **No** to open the requested job and keep recovery available for later.
 
 The legacy `artboard_cutter.py` command renders each panel directly at the same integer pixel dimensions used by the GUI. It keeps bleed on every side of each panel and reports any reduction in effective DPI needed for the raster memory budget. It refuses to replace existing panels unless you pass `--overwrite`. With that flag, review the destination first. All panels are staged before any replacement, and a conflict stops publication of the set.
 
@@ -396,7 +408,8 @@ Build outputs (`build/`, `dist/`, `release/`), source artwork, runtime logs, and
 
 ```text
 artboard_cutter_gui_advanced.py   Desktop entry point
-src/artboard_cutter_ui/           PySide6 workspace and background tasks
+src/artboard_cutter_desk/         The window: big canvas, floating settings, look and icons
+src/artboard_cutter_ui/           Shared PySide6 workspace and background tasks
 src/artboard_cutter_core/         Export engine, geometry, profiles, settings, jobs
 tests/                            Unit, export, and Windows GUI regressions
 docs/                             Testing guide and output screenshots

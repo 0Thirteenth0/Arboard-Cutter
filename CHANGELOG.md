@@ -4,7 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [1.8.0]
+
+### Fixed
+
+- Starting no longer stops with "'Canvas' object has no attribute 'colors'". The preview was opened for a moment as a window of its own, and on some computers Windows drew it before it had its colors.
+
+### New window
+
+- The canvas fills the window, and the tools, the settings, the panel list and the map float over it. **?** shows all keys.
+- Drag guides out of the rulers. Artboards snap to them. Each job keeps its own guides.
+- Boxes for sizes take sums such as `1200*3+40`.
+- Errors and refusals show in a window instead of the bottom line.
+- The window is dark, in **Dark** or **High contrast**. The light themes are gone.
+- Coming back to the window checks whether artwork was saved again in another program.
+- Pictures with a stored resolution below 72 dpi come in at their real size.
 
 ### Ready from the start
 
@@ -15,7 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - Exporting asks at most one question: whether to replace or delete files in the output folder. It covers the whole batch. Everything else goes to the canvas, the final message and the Activity log.
 - An artboard with a warning glows yellow, and red when it is serious. The **Warnings** tab of its settings says what is wrong, and each warning has a **Dismiss** button that removes it. With several artboards selected, one click dismisses it for all of them. **Bring back** shows dismissed warnings again. Dismissed warnings are saved with the job, and come back if the problem gets worse.
-- Artwork that is scaled more in one direction isn't pointed out any more. The scale is still in the tooltip of the size below the canvas.
+- Artwork that is scaled more in one direction isn't pointed out any more. The scale is still in the tooltip of the artwork name at the bottom left.
 - Overlap marks can stay on for artboards with a single panel or without overlap. They get no marks, and no warning.
 - Missing files are skipped, and changed files print as they are now. The final message says how many.
 
