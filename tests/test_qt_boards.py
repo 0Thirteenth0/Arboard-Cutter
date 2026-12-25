@@ -4,7 +4,8 @@ import json
 
 import pymupdf as fitz
 from PIL import Image
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
 
 from src.artboard_cutter_core.batch import freeze_job
@@ -274,7 +275,9 @@ class CanvasTests(DesktopCase):
         self.wait()
         before, other, job = self.box(self.a), self.box(self.b), freeze_job(self.a, w.profile)
         spot = QPoint(round((before.left() + c.seam_x(0)) / 2), round(before.center().y()))
-        QTest.mouseMove(c, spot)
+        # Not QTest.mouseMove: it moves the real pointer, which may not reach the window on a small screen.
+        self.app.sendEvent(c, QMouseEvent(QEvent.Type.MouseMove, QPointF(spot), QPointF(c.mapToGlobal(spot)),
+                                          Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
         self.assertEqual(c.cursor().shape(), Qt.CursorShape.OpenHandCursor)
         QTest.mouseClick(c, LEFT, pos=spot)
         self.assertEqual(c.proof_index, 0)

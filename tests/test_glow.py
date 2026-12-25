@@ -62,6 +62,7 @@ class GlowTests(DesktopCase):
         self.wait()
         self.assertEqual([glow(a), glow(b)], ["done", "regular"])
         w.canvas.hovered_board = None
+        w.canvas.effects.on = False  # its light would brighten the spot, depending on the size of the window
         for key in (a, b):
             box = self.box(key)
             w.pick_boards(set())
