@@ -50,6 +50,7 @@ class ArtworkActions:
         self.active = self.profile = None
         self.history, self.invalid_totals, self.names_pending = {}, {}, {}
         self.removed, self.restored = [], []  # removals to undo and to redo
+        self._staying = False  # a removal, or undoing it, leaves the view where it is
         self.list_mode = False
         self.import_epoch = 0
         self.imports, self.deferred_imports = deque(), []
@@ -235,10 +236,17 @@ class ArtworkActions:
     def queue_edited(self):
         rows_changed = self.canvas.scene.boards.keys() != self.profiles.keys()
         if rows_changed:
-            self.canvas._end_drag()
-            self.canvas.scene.sync(self.profiles)
-            self.canvas.cache.sync()
-            self.canvas.fit()
+            canvas, before = self.canvas, self.canvas.scene.boards
+            canvas._end_drag()
+            canvas._stop_motion()
+            with canvas.still():
+                canvas.scene.sync(self.profiles)
+                canvas.cache.sync()
+            if not self._staying and self.profiles:  # files were added
+                if before and canvas.isVisible():
+                    canvas.reveal([k for k in self.profiles if k not in before])
+                else:
+                    canvas.fit()
         # The saved export flags also drive the blue outlines. A queue row
         # can still receive keyboard focus without changing the print set.
         if self.canvas.selected_boards != self.tree.checked:
@@ -327,7 +335,11 @@ class ArtworkActions:
         if self.busy or not keys:
             return
         self.restored.clear()
-        self.removed.append(self._remove(keys))
+        self._staying = True
+        try:
+            self.removed.append(self._remove(keys))
+        finally:
+            self._staying = False
         self.removed = self.removed[-60:]
         self._enable()
         rows = self.removed[-1].rows
@@ -349,6 +361,13 @@ class ArtworkActions:
         return not any(layout is steps[-1].marks[self.active] for layout in newer)
 
     def _step_removal(self, direction):
+        self._staying = True
+        try:
+            self._undo_removal(direction)
+        finally:
+            self._staying = False
+
+    def _undo_removal(self, direction):
         if direction > 0:
             keys = [k for k, *_ in self.restored.pop().rows if k in self.profiles]
             if keys:
@@ -509,7 +528,7 @@ class ArtworkActions:
         self._title()
         self.preview(key)
         self._sync()
-        if self.canvas.scene.multi and key not in self.canvas.scene.visible(self.canvas):
+        if self.canvas.scene.multi and not self._staying and key not in self.canvas.scene.visible(self.canvas):
             self.canvas.focus_artboard()
 
     def _cancel_preview(self):

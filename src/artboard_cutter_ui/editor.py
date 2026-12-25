@@ -687,5 +687,4 @@ class Editor:
             self.invalid_totals.pop(self.active, None)
             self._sync(edited=True)
             self._commit()
-            self.canvas.fit()
 
