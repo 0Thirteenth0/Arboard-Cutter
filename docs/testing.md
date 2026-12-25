@@ -10,6 +10,8 @@ The application starts in PySide6. Install `requirements-dev.txt` and use a Wind
 - The source ZIP includes the fixture, regression tests and benchmark tools. The Windows executable omits Tk and the comparison code. Run its `--self-test` before release, then verify job-file launches, upgrades, reinstall and removal on a disposable Windows runner.
 - The packaged check opens the Harbor sample and a large PNG through the GUI and checks both rendering paths. Run `python -m unittest tests.test_qt_renderer -v` to exercise child startup, cancellation and retry, source and destination approvals, profile capture and shutdown. Check that a second process appears only when needed and exits with the window.
 
+GitHub's Windows machine has a 1024 x 768 screen, so windows come out smaller there, and the real pointer can't reach all of them. Send mouse events to the widget instead of moving the pointer, and don't read colors where a light may pass. Other programs there can keep a new file open for a moment. Delete such files with `delete` from `tests/file_holders.py`, which waits for them, names them in the log, and fails at once if the test itself has the file open.
+
 ### Shared canvas
 
 Run `python -m unittest tests.test_qt_boards tests.test_qt_artboard_selection tests.test_qt_queue -v` for Ctrl+A, Ctrl-click, Shift-click, box selection, group moves, cancellation, job recovery, exported PDFs and file-list actions. Repeat with 150% and 200% scaling.
