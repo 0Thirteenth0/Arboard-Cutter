@@ -658,6 +658,8 @@ class Editor:
             self.restored.clear()
             state.committed = current
             if key == self.active:
+                for field in self.findChildren(Field):
+                    field.settle()
                 self._enable()
 
     def _history(self, direction):
