@@ -70,11 +70,13 @@ class Studio(Editor, ArtworkActions, PrintActions, JobActions, QMainWindow):
         self.setCentralWidget(root)
         self.header = self._header()
         self.preview_area = self._workspace()
+        # The drawer shows and hides the preview. Without a parent, that opens it as a window of its own,
+        # which Windows may paint before the canvas has its colors.
+        self.left = box("workspace", vertical=True, spacing=0)
+        self.left.layout().addWidget(self.preview_area, 1)
         self.drawer = Drawer(self)
         self.tree = self.drawer.tree
         self.setup_library()
-        self.left = box("workspace", vertical=True, spacing=0)
-        self.left.layout().addWidget(self.preview_area, 1)
         self.left.layout().addWidget(line())
         self.left.layout().addWidget(self.drawer)
         self.inspector = FloatingInspector(self, self._inspector())
